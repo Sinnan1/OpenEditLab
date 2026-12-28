@@ -180,6 +180,17 @@ class EditorViewModel(
         applyEdit(deleted, selectedClipId = null)
     }
 
+    fun onTrimClip(
+        clipId: String,
+        newTrimStartUs: Long,
+        newTrimEndUs: Long,
+    ) {
+        val current = _uiState.value.project ?: return
+        val trimmed = TimelineOperations.trimClip(current, clipId, newTrimStartUs, newTrimEndUs)
+        if (trimmed == current) return
+        applyEdit(trimmed, selectedClipId = clipId)
+    }
+
     fun onCycleAspectRatio() {
         val current = _uiState.value.project ?: return
         val nextRatio = when (current.aspectRatio) {

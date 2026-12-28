@@ -182,6 +182,50 @@ class EditorViewModelTest {
         assertFalse(viewModel.uiState.value.canRedo)
     }
 
+    @Test
+    fun trimClipUpdatesDurationPushesSingleUndoAndIgnoresNoOp() = runTest {
+        val repo = createSeededRepo(emptyProject())
+        val metadataReader = FakeMediaMetadataReader(
+            mapOf("file:///a.mp4" to VideoClipMetadata(4_000_000L, 1080, 1920, 0, true)),
+        )
+        var nextId = 1
+        val viewModel = EditorViewModel(
+            projectId = "proj-1",
+            projectRepository = repo,
+            metadataReader = metadataReader,
+            clockEpochMs = { 6_000L },
+            idGenerator = { "clip-${nextId++}" },
+        )
+        advanceUntilIdle()
+
+        viewModel.onImportVideoUris(listOf("file:///a.mp4"))
+        advanceUntilIdle()
+        val beforeTrim = viewModel.uiState.value.project!!
+
+        // No-op trim should not alter project or undo stack
+        viewModel.onTrimClip("clip-1", 0L, 4_000_000L)
+        advanceUntilIdle()
+        assertEquals(beforeTrim, viewModel.uiState.value.project)
+
+        // Real trim updates duration, pushes single undo snapshot, and persists
+        viewModel.onTrimClip("clip-1", 500_000L, 2_500_000L)
+        advanceTimeBy(EditorViewModel.AUTO_SAVE_DEBOUNCE_MS + 50L)
+        advanceUntilIdle()
+
+        val afterTrim = viewModel.uiState.value.project!!
+        assertEquals(2_000_000L, afterTrim.totalDurationUs)
+        assertEquals(500_000L, afterTrim.videoClips.single().trimStartUs)
+        assertEquals(2_500_000L, afterTrim.videoClips.single().trimEndUs)
+        assertEquals("clip-1", viewModel.uiState.value.selectedClipId)
+        assertEquals(2_000_000L, repo.loadProject("proj-1")?.totalDurationUs)
+
+        // Single undo restores full pre-trim state directly (no duplicate no-op entry)
+        viewModel.onUndo()
+        advanceUntilIdle()
+        assertEquals(beforeTrim, viewModel.uiState.value.project)
+        assertEquals(4_000_000L, viewModel.uiState.value.project?.totalDurationUs)
+    }
+
     private class FakeMediaMetadataReader(
         private val map: Map<String, VideoClipMetadata>,
     ) : MediaMetadataReader {

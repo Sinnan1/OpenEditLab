@@ -1,0 +1,120 @@
+package com.yourorg.appname.feature.editor
+
+import com.yourorg.appname.core.model.TimelineOperations
+import com.yourorg.appname.core.model.VideoClip
+
+/** Layout geometry of a single video clip along the horizontal timeline axis. */
+data class ClipLayout(
+    val clip: VideoClip,
+    val startUs: Long,
+    val endUs: Long,
+    val leftPx: Float,
+    val widthPx: Float,
+)
+
+/** Which handle of a selected clip is currently being dragged. */
+enum class TrimEdge {
+    LEFT,
+    RIGHT,
+}
+
+/** Transient clamped trim range computed during a handle drag gesture. */
+data class TrimPreview(
+    val trimStartUs: Long,
+    val trimEndUs: Long,
+)
+
+/**
+ * Pure timeline coordinate and trim-clamping math (zero Android or Compose dependencies).
+ */
+object TimelineGeometry {
+    const val MIN_PX_PER_SEC: Float = 24f
+    const val MAX_PX_PER_SEC: Float = 240f
+    const val DEFAULT_PX_PER_SEC: Float = 64f
+
+    private const val US_PER_SEC: Float = 1_000_000f
+    private const val MIN_RULER_MAJOR_SPACING_PX: Float = 64f
+
+    private val RULER_STEP_CANDIDATES_US = longArrayOf(
+        500_000L,    // 0.5s
+        1_000_000L,  // 1s
+        2_000_000L,  // 2s
+        5_000_000L,  // 5s
+        10_000_000L, // 10s
+    )
+
+    fun timeUsToPx(timeUs: Long, pxPerSec: Float): Float =
+        (timeUs.coerceAtLeast(0L) / US_PER_SEC) * pxPerSec.coerceAtLeast(MIN_PX_PER_SEC)
+
+    fun pxToTimeUs(px: Float, pxPerSec: Float): Long {
+        val safePxPerSec = pxPerSec.coerceAtLeast(MIN_PX_PER_SEC)
+        return ((px.coerceAtLeast(0f) / safePxPerSec) * US_PER_SEC).toLong()
+    }
+
+    /**
+     * Selects the finest clean ruler interval whose pixel spacing prevents label overlap.
+     */
+    fun computeRulerStepUs(pxPerSec: Float): Long {
+        for (candidateUs in RULER_STEP_CANDIDATES_US) {
+            if (timeUsToPx(candidateUs, pxPerSec) >= MIN_RULER_MAJOR_SPACING_PX) {
+                return candidateUs
+            }
+        }
+        return RULER_STEP_CANDIDATES_US.last()
+    }
+
+    /** Computes cumulative timeline offsets and pixel spans for every clip. */
+    fun computeClipLayouts(
+        clips: List<VideoClip>,
+        pxPerSec: Float,
+    ): List<ClipLayout> {
+        var cursorUs = 0L
+        return clips.map { clip ->
+            val durationUs = clip.trimmedDurationUs
+            val startUs = cursorUs
+            val endUs = startUs + durationUs
+            val leftPx = timeUsToPx(startUs, pxPerSec)
+            val widthPx = timeUsToPx(durationUs, pxPerSec)
+            cursorUs = endUs
+            ClipLayout(
+                clip = clip,
+                startUs = startUs,
+                endUs = endUs,
+                leftPx = leftPx,
+                widthPx = widthPx,
+            )
+        }
+    }
+
+    /**
+     * Computes a clamped trim range while dragging either the left or right trim handle.
+     */
+    fun computeTrimPreview(
+        clip: VideoClip,
+        edge: TrimEdge,
+        deltaUs: Long,
+        minDurationUs: Long = TimelineOperations.MIN_CLIP_DURATION_US,
+    ): TrimPreview {
+        val sourceDurationUs = clip.sourceDurationUs.coerceAtLeast(0L)
+        if (sourceDurationUs <= minDurationUs) {
+            return TrimPreview(trimStartUs = 0L, trimEndUs = sourceDurationUs)
+        }
+
+        val currentStart = clip.trimStartUs.coerceIn(0L, sourceDurationUs)
+        val currentEnd = clip.trimEndUs.coerceIn(currentStart, sourceDurationUs)
+
+        return when (edge) {
+            TrimEdge.LEFT -> {
+                val maxStart = (currentEnd - minDurationUs).coerceAtLeast(0L)
+                val newStart = (currentStart + deltaUs).coerceIn(0L, maxStart)
+                TrimPreview(trimStartUs = newStart, trimEndUs = currentEnd)
+            }
+
+            TrimEdge.RIGHT -> {
+                val minEnd = (currentStart + minDurationUs).coerceAtMost(sourceDurationUs)
+                val newEnd = (currentEnd + deltaUs).coerceIn(minEnd, sourceDurationUs)
+                TrimPreview(trimStartUs = currentStart, trimEndUs = newEnd)
+            }
+        }
+    }
+}

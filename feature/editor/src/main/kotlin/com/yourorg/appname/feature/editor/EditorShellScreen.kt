@@ -42,12 +42,9 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -56,8 +53,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -76,19 +75,19 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
+import com.yourorg.appname.core.engine.AndroidThumbnailExtractor
 import com.yourorg.appname.core.engine.CompositionCompiler
 import com.yourorg.appname.core.engine.MediaMetadataReader
 import com.yourorg.appname.core.engine.MediaUriHelper
 import com.yourorg.appname.core.engine.PreviewController
 import com.yourorg.appname.core.engine.ProjectRepository
+import com.yourorg.appname.core.engine.ThumbnailExtractor
 import com.yourorg.appname.core.model.AspectRatio
-import com.yourorg.appname.core.model.VideoClip
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
 
 private val EditorCanvas = Color(0xFF000000)
-private val EditorTimelineBg = Color(0xFF101013)
 private val EditorDockBg = Color(0xFF0D0D10)
 private val EditorSurface = Color(0xFF1A1A20)
 private val EditorBorder = Color(0xFF282832)
@@ -119,9 +118,14 @@ fun EditorShellScreen(
 
     val compositionCompiler = remember { CompositionCompiler() }
     val previewController = remember(context) { PreviewController(context) }
+    val thumbnailExtractor: ThumbnailExtractor = remember(context) {
+        AndroidThumbnailExtractor(context)
+    }
     val isPlaying by previewController.isPlaying.collectAsStateWithLifecycle()
     val currentPositionUs by previewController.currentPositionUs.collectAsStateWithLifecycle()
     val playbackError by previewController.playbackError.collectAsStateWithLifecycle()
+    var scrubPositionUs by remember { mutableStateOf<Long?>(null) }
+    val displayedPositionUs = scrubPositionUs ?: currentPositionUs
 
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
@@ -178,9 +182,10 @@ fun EditorShellScreen(
         }
     }
 
-    DisposableEffect(previewController) {
+    DisposableEffect(previewController, thumbnailExtractor) {
         onDispose {
             previewController.release()
+            thumbnailExtractor.release()
         }
     }
 
@@ -245,7 +250,7 @@ fun EditorShellScreen(
 
             // 3. Transport Bar (44dp)
             EditorTransportBar(
-                currentPositionUs = currentPositionUs,
+                currentPositionUs = displayedPositionUs,
                 totalDurationUs = totalDurationUs,
                 isPlaying = isPlaying,
                 hasClips = hasClips,
@@ -256,18 +261,20 @@ fun EditorShellScreen(
                 onRedo = viewModel::onRedo,
             )
 
-            // 4. Temporary Clip Track & Scrub Slider (180dp)
-            EditorTimelineSection(
+            // 4. CapCut-Style Filmstrip Timeline (180dp)
+            FilmstripTimeline(
                 clips = project?.videoClips.orEmpty(),
                 selectedClipId = uiState.selectedClipId,
                 currentPositionUs = currentPositionUs,
                 totalDurationUs = totalDurationUs,
+                isPlaying = isPlaying,
                 isImporting = uiState.isImporting,
+                thumbnailExtractor = thumbnailExtractor,
+                onPausePlayback = previewController::pause,
                 onSeekToUs = previewController::seekToUs,
-                onClipClick = { clipId ->
-                    val next = if (uiState.selectedClipId == clipId) null else clipId
-                    viewModel.onSelectClip(next)
-                },
+                onScrubPositionChanged = { scrubPositionUs = it },
+                onSelectClip = viewModel::onSelectClip,
+                onTrimClip = viewModel::onTrimClip,
                 onAddClipClick = ::launchVideoPicker,
                 onAddAudioClick = { viewModel.showSnackbar(COMING_NEXT_STEP_MESSAGE) },
             )
@@ -277,8 +284,8 @@ fun EditorShellScreen(
                 hasSelectedClip = uiState.selectedClipId != null,
                 aspectRatio = currentRatio,
                 onBackClick = { viewModel.onSelectClip(null) },
-                onEditClick = { viewModel.onSelectClipAtPosition(currentPositionUs) },
-                onSplitClick = { viewModel.onSplitAtPosition(currentPositionUs) },
+                onEditClick = { viewModel.onSelectClipAtPosition(displayedPositionUs) },
+                onSplitClick = { viewModel.onSplitAtPosition(displayedPositionUs) },
                 onDeleteClick = viewModel::onDeleteSelectedClip,
                 onRatioClick = viewModel::onCycleAspectRatio,
                 onStubClick = { viewModel.showSnackbar(COMING_NEXT_STEP_MESSAGE) },
@@ -482,157 +489,6 @@ private fun EditorTransportBar(
                     modifier = Modifier.size(20.dp),
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun EditorTimelineSection(
-    clips: List<VideoClip>,
-    selectedClipId: String?,
-    currentPositionUs: Long,
-    totalDurationUs: Long,
-    isImporting: Boolean,
-    onSeekToUs: (Long) -> Unit,
-    onClipClick: (String) -> Unit,
-    onAddClipClick: () -> Unit,
-    onAddAudioClick: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(180.dp)
-            .background(EditorTimelineBg)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        // Scrub slider synced with currentPositionUs / totalDurationUs
-        Slider(
-            value = if (totalDurationUs > 0L) {
-                (currentPositionUs.toFloat() / totalDurationUs.toFloat()).coerceIn(0f, 1f)
-            } else {
-                0f
-            },
-            onValueChange = { fraction ->
-                if (totalDurationUs > 0L) {
-                    onSeekToUs((fraction * totalDurationUs).toLong())
-                }
-            },
-            enabled = totalDurationUs > 0L,
-            colors = SliderDefaults.colors(
-                thumbColor = Color.White,
-                activeTrackColor = EditorAccent,
-                inactiveTrackColor = EditorBorder,
-                disabledThumbColor = EditorTextDisabled,
-                disabledActiveTrackColor = EditorBorder,
-                disabledInactiveTrackColor = EditorBorder,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(28.dp),
-        )
-
-        // Main video clip pills row + CapCut square + button
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(64.dp)
-                .horizontalScroll(rememberScrollState()),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            clips.forEach { clip ->
-                val isSelected = clip.id == selectedClipId
-                val durationSeconds = clip.trimmedDurationUs / 1_000_000f
-                val pillWidth = (durationSeconds * 26f).coerceIn(64f, 220f).dp
-
-                Box(
-                    modifier = Modifier
-                        .width(pillWidth)
-                        .height(52.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (isSelected) Color(0xFF1F2B33) else EditorSurface)
-                        .border(
-                            width = if (isSelected) 2.dp else 1.dp,
-                            color = if (isSelected) EditorAccent else EditorBorder,
-                            shape = RoundedCornerShape(8.dp),
-                        )
-                        .clickable { onClipClick(clip.id) }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = if (clip.hasAudio) "Video" else "Muted",
-                            color = if (isSelected) EditorAccent else EditorTextMuted,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                        )
-                        Text(
-                            text = formatDurationUs(clip.trimmedDurationUs),
-                            color = EditorTextPrimary,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-
-            // Square + button to pick video clips
-            Box(
-                modifier = Modifier
-                    .size(52.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(EditorSurface)
-                    .border(1.dp, EditorBorder, RoundedCornerShape(8.dp))
-                    .clickable(enabled = !isImporting, onClick = onAddClipClick),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (isImporting) {
-                    CircularProgressIndicator(
-                        color = EditorAccent,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(20.dp),
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = "Add video clips",
-                        tint = EditorTextPrimary,
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
-            }
-        }
-
-        // Muted + Add audio lane stub
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(36.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(EditorSurface.copy(alpha = 0.55f))
-                .border(1.dp, EditorBorder.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-                .clickable(onClick = onAddAudioClick)
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.MusicNote,
-                contentDescription = null,
-                tint = EditorTextMuted,
-                modifier = Modifier.size(16.dp),
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = "+ Add audio",
-                color = EditorTextMuted,
-                fontSize = 12.sp,
-            )
         }
     }
 }
