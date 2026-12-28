@@ -858,6 +858,68 @@ class EditorViewModelTest {
         assertNull(viewModel.uiState.value.pendingSeekUs)
     }
 
+    @Test
+    fun applyingTextStylePresetAndRichStylesSupportsUndoRedo() = runTest {
+        val repo = createSeededRepo(emptyProject())
+        val metadataReader = FakeMediaMetadataReader(
+            map = mapOf("file:///v1.mp4" to VideoClipMetadata(6_000_000L, 1080, 1920, 0, true)),
+        )
+        var nextId = 1
+        val viewModel = EditorViewModel(
+            projectId = "proj-1",
+            projectRepository = repo,
+            metadataReader = metadataReader,
+            clockEpochMs = { 18_000L },
+            idGenerator = { "id-${nextId++}" },
+        )
+        advanceUntilIdle()
+
+        viewModel.onImportVideoUris(listOf("file:///v1.mp4"))
+        advanceUntilIdle()
+        viewModel.onAddTextOverlay(atPositionUs = 1_000_000L)
+        advanceUntilIdle()
+
+        val initial = viewModel.uiState.value.project!!.textOverlays.single()
+        val neonPreset = TextStylePresets.ALL.first { it.id == "neon_cyan" }
+        val presetApplied = neonPreset.apply(initial)
+        viewModel.onUpdateTextOverlay(presetApplied)
+        advanceUntilIdle()
+
+        val afterPreset = viewModel.uiState.value.project!!.textOverlays.single()
+        assertTrue(afterPreset.glow.enabled)
+        assertEquals(0xFF00D1FFL, afterPreset.glow.colorArgb)
+        assertEquals(com.yourorg.appname.core.model.TextCase.UPPERCASE, afterPreset.textCase)
+
+        val curvedShadow = afterPreset.copy(
+            shadow = afterPreset.shadow.copy(enabled = true, distance = 9f, blurRadius = 14f),
+            curveAmount = 0.45f,
+        )
+        viewModel.onUpdateTextOverlay(curvedShadow)
+        advanceUntilIdle()
+        val afterCurve = viewModel.uiState.value.project!!.textOverlays.single()
+        assertTrue(afterCurve.shadow.enabled)
+        assertEquals(0.45f, afterCurve.curveAmount, 0.001f)
+
+        // Undo curved shadow -> restores neon preset state
+        viewModel.onUndo()
+        advanceUntilIdle()
+        val undoneCurve = viewModel.uiState.value.project!!.textOverlays.single()
+        assertEquals(0f, undoneCurve.curveAmount, 0.001f)
+        assertFalse(undoneCurve.shadow.enabled)
+        assertTrue(undoneCurve.glow.enabled)
+
+        // Undo preset -> restores initial overlay
+        viewModel.onUndo()
+        advanceUntilIdle()
+        assertEquals(initial, viewModel.uiState.value.project!!.textOverlays.single())
+
+        // Redo preset + curved shadow
+        viewModel.onRedo()
+        viewModel.onRedo()
+        advanceUntilIdle()
+        assertEquals(0.45f, viewModel.uiState.value.project!!.textOverlays.single().curveAmount, 0.001f)
+    }
+
     private class FakeMediaMetadataReader(
         private val map: Map<String, VideoClipMetadata>,
         private val audioMap: Map<String, AudioClipMetadata> = emptyMap(),

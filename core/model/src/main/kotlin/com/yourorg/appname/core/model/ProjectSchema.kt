@@ -67,6 +67,54 @@ enum class LyricStylePreset {
     PILL_BOX,
 }
 
+/** Horizontal text alignment inside a [TextOverlay]. */
+@Serializable
+enum class TextAlignment {
+    LEFT,
+    CENTER,
+    RIGHT,
+}
+
+/** Case transformation applied at render time without mutating raw text. */
+@Serializable
+enum class TextCase {
+    NORMAL,
+    UPPERCASE,
+    LOWERCASE,
+    TITLE,
+}
+
+/** Configurable drop shadow (blur 0f = crisp hard/3D shadow). */
+@Serializable
+data class TextShadowConfig(
+    val enabled: Boolean = false,
+    val colorArgb: Long = 0xFF000000,
+    val opacity: Float = 0.75f,
+    val blurRadius: Float = 8f,
+    val distance: Float = 6f,
+    val angleDegrees: Float = 45f,
+)
+
+/** Dual-pass neon outer/inner glow behind text. */
+@Serializable
+data class TextGlowConfig(
+    val enabled: Boolean = false,
+    val colorArgb: Long = 0xFF00D1FF,
+    val intensity: Float = 0.7f,
+    val radius: Float = 18f,
+)
+
+/** Rounded pill/card background behind text with customizable padding and radius. */
+@Serializable
+data class TextBackgroundConfig(
+    val enabled: Boolean = false,
+    val colorArgb: Long = 0xCC000000,
+    val opacity: Float = 0.75f,
+    val cornerRadius: Float = 12f,
+    val paddingH: Float = 18f,
+    val paddingV: Float = 10f,
+)
+
 /** Persisted styling configuration for burned-in lyric cues. */
 @Serializable
 data class LyricStyleConfig(
@@ -76,6 +124,16 @@ data class LyricStyleConfig(
     val textSizeSp: Float = 26f,
     val textColorArgb: Long = 0xFFFFFFFF,
     val highlightColorArgb: Long = 0xFF00D1FF,
+    val shadow: TextShadowConfig = TextShadowConfig(
+        enabled = true,
+        opacity = 0.65f,
+        blurRadius = 6f,
+        distance = 3f,
+    ),
+    val glow: TextGlowConfig = TextGlowConfig(),
+    val strokeWidthPx: Float = 4f,
+    val strokeColorArgb: Long = 0xFF000000,
+    val letterSpacingEm: Float = 0f,
 )
 
 /** Text overlay positioned on the normalized canvas coordinate system. */
@@ -93,11 +151,23 @@ data class TextOverlay(
     val fontSizeSp: Float = 32f,
     val strokeColorArgb: Long = 0xFF000000,
     val strokeWidthPx: Float = 4f,
+    val strokeOpacity: Float = 1f,
     val backgroundColorArgb: Long = 0x00000000,
     val rotationDegrees: Float = 0f,
     val opacity: Float = 1f,
     val animation: TextAnimation = TextAnimation.NONE,
     val zIndex: Int = 0,
+    val shadow: TextShadowConfig = TextShadowConfig(),
+    val glow: TextGlowConfig = TextGlowConfig(),
+    val background: TextBackgroundConfig = TextBackgroundConfig(),
+    val alignment: TextAlignment = TextAlignment.CENTER,
+    val letterSpacingEm: Float = 0f,
+    val lineSpacingMultiplier: Float = 1.15f,
+    val isBold: Boolean = false,
+    val isItalic: Boolean = false,
+    val isUnderline: Boolean = false,
+    val textCase: TextCase = TextCase.NORMAL,
+    val curveAmount: Float = 0f,
 ) {
     val durationUs: Long
         get() = (endUs - startUs).coerceAtLeast(0L)

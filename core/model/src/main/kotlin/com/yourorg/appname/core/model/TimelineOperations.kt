@@ -742,6 +742,10 @@ object TimelineOperations {
         val normalized = style.copy(
             yNorm = style.yNorm.coerceIn(MIN_LYRIC_Y_NORM, MAX_LYRIC_Y_NORM),
             textSizeSp = style.textSizeSp.coerceIn(MIN_LYRIC_FONT_SIZE_SP, MAX_LYRIC_FONT_SIZE_SP),
+            shadow = clampShadow(style.shadow),
+            glow = clampGlow(style.glow),
+            strokeWidthPx = style.strokeWidthPx.coerceIn(0f, 24f),
+            letterSpacingEm = style.letterSpacingEm.coerceIn(-0.05f, 0.40f),
         )
         if (normalized == project.lyricStyle) return project
         return project.copy(lyricStyle = normalized)
@@ -758,9 +762,35 @@ object TimelineOperations {
             scale = overlay.scale.coerceIn(MIN_OVERLAY_SCALE, MAX_OVERLAY_SCALE),
             fontSizeSp = overlay.fontSizeSp.coerceIn(MIN_TEXT_FONT_SIZE_SP, MAX_TEXT_FONT_SIZE_SP),
             strokeWidthPx = overlay.strokeWidthPx.coerceIn(0f, 24f),
+            strokeOpacity = overlay.strokeOpacity.coerceIn(0f, 1f),
             opacity = overlay.opacity.coerceIn(0f, 1f),
+            shadow = clampShadow(overlay.shadow),
+            glow = clampGlow(overlay.glow),
+            background = clampBackground(overlay.background),
+            letterSpacingEm = overlay.letterSpacingEm.coerceIn(-0.05f, 0.40f),
+            lineSpacingMultiplier = overlay.lineSpacingMultiplier.coerceIn(0.8f, 2.2f),
+            curveAmount = overlay.curveAmount.coerceIn(-1f, 1f),
         )
     }
+
+    private fun clampShadow(s: TextShadowConfig): TextShadowConfig = s.copy(
+        opacity = s.opacity.coerceIn(0f, 1f),
+        blurRadius = s.blurRadius.coerceIn(0f, 40f),
+        distance = s.distance.coerceIn(0f, 30f),
+        angleDegrees = normalizeRotationDegrees(s.angleDegrees),
+    )
+
+    private fun clampGlow(g: TextGlowConfig): TextGlowConfig = g.copy(
+        intensity = g.intensity.coerceIn(0f, 1f),
+        radius = g.radius.coerceIn(2f, 50f),
+    )
+
+    private fun clampBackground(b: TextBackgroundConfig): TextBackgroundConfig = b.copy(
+        opacity = b.opacity.coerceIn(0f, 1f),
+        cornerRadius = b.cornerRadius.coerceIn(0f, 48f),
+        paddingH = b.paddingH.coerceIn(0f, 60f),
+        paddingV = b.paddingV.coerceIn(0f, 40f),
+    )
 
     fun setClipEffect(
         project: Project,

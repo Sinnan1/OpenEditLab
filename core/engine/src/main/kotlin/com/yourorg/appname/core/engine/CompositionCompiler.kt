@@ -177,7 +177,7 @@ class CompositionCompiler {
             (hasLiveOverlayProviders || hasImageOverlays || hasTextOverlays || hasLyrics)
 
         val compositionVideoEffects = buildList<Effect> {
-            if (shouldAttachOverlayEffect && overlayBitmapCache != null) {
+            if (shouldAttachOverlayEffect) {
                 val imagesProvider = liveImageOverlaysProvider ?: { project.imageOverlays }
                 val textsProvider = liveTextOverlaysProvider ?: { project.textOverlays }
                 val lyricsProvider = liveLyricCuesProvider ?: { project.lyricCues }

@@ -12,17 +12,32 @@ import java.io.FileOutputStream
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
-/** Metadata describing a built-in or user-imported offline font. */
+/** Categories used to organize bundled OFL/Apache and user-imported fonts. */
+enum class FontCategory(val label: String) {
+    SANS("Sans"),
+    DISPLAY("Impact"),
+    SERIF("Serif"),
+    HANDWRITING("Hand"),
+    MONO("Mono"),
+    SCRIPT("Script"),
+    CUSTOM("Custom"),
+}
+
+/** Metadata describing a built-in, bundled OFL/Apache, or user-imported offline font. */
 data class FontSpec(
     val id: String,
     val displayName: String,
     val isCustom: Boolean,
     val filePath: String? = null,
+    val category: FontCategory = FontCategory.SANS,
+    val assetPath: String? = null,
 )
 
 /**
- * Offline-first font registry supporting built-in Android/bundled OFL typefaces
- * and user-imported `.ttf` / `.otf` files stored in app-private `filesDir/fonts/`.
+ * Offline-first font registry supporting:
+ * - Legacy built-in system IDs (`sans_bold`, `sans_regular`, `serif`, `monospace`, `condensed`)
+ * - 12 curated bundled SIL OFL 1.1 / Apache-2.0 fonts under `assets/fonts/`
+ * - User-imported `.ttf` / `.otf` files stored in app-private `filesDir/fonts/`
  *
  * Zero network fetches; safe for both GL thread reads and IO thread imports.
  */
@@ -49,12 +64,13 @@ class FontRegistry(context: Context) {
                     displayName = formatDisplayName(id),
                     isCustom = true,
                     filePath = file.absolutePath,
+                    category = FontCategory.CUSTOM,
                 )
             }
     }
 
     fun loadTypeface(fontId: String): Typeface {
-        val resolvedId = if (fontId == "default") "sans_regular" else fontId
+        val resolvedId = if (fontId == "default") FONT_ID_SANS_REGULAR else fontId
         typefaceCache[resolvedId]?.let { return it }
 
         val loaded = loadBundledAssetFont(resolvedId)
@@ -119,6 +135,7 @@ class FontRegistry(context: Context) {
                 displayName = formatDisplayName(baseId),
                 isCustom = true,
                 filePath = destFile.absolutePath,
+                category = FontCategory.CUSTOM,
             )
         } catch (e: Exception) {
             tempFile.delete()
@@ -139,7 +156,12 @@ class FontRegistry(context: Context) {
     }
 
     private fun loadBundledAssetFont(fontId: String): Typeface? {
-        val candidates = listOf("fonts/$fontId.ttf", "fonts/$fontId.otf")
+        val specPath = bundledAssetSpecs().firstOrNull { it.id == fontId }?.assetPath
+        val candidates = buildList {
+            if (specPath != null) add(specPath)
+            add("fonts/$fontId.ttf")
+            add("fonts/$fontId.otf")
+        }
         for (path in candidates) {
             val loaded = runCatching { Typeface.createFromAsset(appContext.assets, path) }.getOrNull()
             if (loaded != null) return loaded
@@ -219,18 +241,48 @@ class FontRegistry(context: Context) {
     companion object {
         private const val FONTS_DIR_NAME = "fonts"
 
+        // Legacy built-in system IDs (kept intact for backward compatibility)
         const val FONT_ID_SANS_BOLD = "sans_bold"
         const val FONT_ID_SANS_REGULAR = "sans_regular"
         const val FONT_ID_SERIF = "serif"
         const val FONT_ID_MONOSPACE = "monospace"
         const val FONT_ID_CONDENSED = "condensed"
 
-        fun builtInFonts(): List<FontSpec> = listOf(
-            FontSpec(FONT_ID_SANS_BOLD, "Bold Sans", isCustom = false),
-            FontSpec(FONT_ID_SANS_REGULAR, "Clean Sans", isCustom = false),
-            FontSpec(FONT_ID_SERIF, "Editorial Serif", isCustom = false),
-            FontSpec(FONT_ID_MONOSPACE, "Mono", isCustom = false),
-            FontSpec(FONT_ID_CONDENSED, "Condensed", isCustom = false),
+        // Curated bundled SIL OFL 1.1 / Apache-2.0 fonts
+        const val FONT_ID_MONTSERRAT = "montserrat_extrabold"
+        const val FONT_ID_POPPINS = "poppins_bold"
+        const val FONT_ID_ANTON = "anton_regular"
+        const val FONT_ID_BEBAS = "bebas_neue_regular"
+        const val FONT_ID_OSWALD = "oswald_bold"
+        const val FONT_ID_PLAYFAIR = "playfair_display_bold"
+        const val FONT_ID_CAVEAT = "caveat_bold"
+        const val FONT_ID_MARKER = "permanent_marker"
+        const val FONT_ID_SPACE_MONO = "space_mono_bold"
+        const val FONT_ID_RUSSO = "russo_one_regular"
+        const val FONT_ID_TYPEWRITER = "special_elite_regular"
+        const val FONT_ID_NASTALIQ = "noto_nastaliq_urdu_bold"
+
+        fun bundledAssetSpecs(): List<FontSpec> = listOf(
+            FontSpec(FONT_ID_MONTSERRAT, "Montserrat", false, category = FontCategory.SANS, assetPath = "fonts/montserrat_extrabold.ttf"),
+            FontSpec(FONT_ID_POPPINS, "Poppins", false, category = FontCategory.SANS, assetPath = "fonts/poppins_bold.ttf"),
+            FontSpec(FONT_ID_ANTON, "Anton", false, category = FontCategory.DISPLAY, assetPath = "fonts/anton_regular.ttf"),
+            FontSpec(FONT_ID_BEBAS, "Bebas Neue", false, category = FontCategory.DISPLAY, assetPath = "fonts/bebas_neue_regular.ttf"),
+            FontSpec(FONT_ID_OSWALD, "Oswald", false, category = FontCategory.DISPLAY, assetPath = "fonts/oswald_bold.ttf"),
+            FontSpec(FONT_ID_RUSSO, "Russo", false, category = FontCategory.DISPLAY, assetPath = "fonts/russo_one_regular.ttf"),
+            FontSpec(FONT_ID_PLAYFAIR, "Playfair", false, category = FontCategory.SERIF, assetPath = "fonts/playfair_display_bold.ttf"),
+            FontSpec(FONT_ID_CAVEAT, "Caveat", false, category = FontCategory.HANDWRITING, assetPath = "fonts/caveat_bold.ttf"),
+            FontSpec(FONT_ID_MARKER, "Marker", false, category = FontCategory.HANDWRITING, assetPath = "fonts/permanent_marker.ttf"),
+            FontSpec(FONT_ID_SPACE_MONO, "Space Mono", false, category = FontCategory.MONO, assetPath = "fonts/space_mono_bold.ttf"),
+            FontSpec(FONT_ID_TYPEWRITER, "Typewriter", false, category = FontCategory.MONO, assetPath = "fonts/special_elite_regular.ttf"),
+            FontSpec(FONT_ID_NASTALIQ, "Nastaliq Urdu", false, category = FontCategory.SCRIPT, assetPath = "fonts/noto_nastaliq_urdu_bold.ttf"),
+        )
+
+        fun builtInFonts(): List<FontSpec> = bundledAssetSpecs() + listOf(
+            FontSpec(FONT_ID_SANS_BOLD, "Bold Sans", isCustom = false, category = FontCategory.SANS),
+            FontSpec(FONT_ID_SANS_REGULAR, "Clean Sans", isCustom = false, category = FontCategory.SANS),
+            FontSpec(FONT_ID_SERIF, "Editorial Serif", isCustom = false, category = FontCategory.SERIF),
+            FontSpec(FONT_ID_MONOSPACE, "Mono", isCustom = false, category = FontCategory.MONO),
+            FontSpec(FONT_ID_CONDENSED, "Condensed", isCustom = false, category = FontCategory.DISPLAY),
         )
     }
 }

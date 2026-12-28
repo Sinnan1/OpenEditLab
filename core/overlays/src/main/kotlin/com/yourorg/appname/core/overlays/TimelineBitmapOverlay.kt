@@ -1,9 +1,11 @@
 package com.yourorg.appname.core.overlays
 
 import android.graphics.Bitmap
+import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.util.Log
@@ -22,10 +24,14 @@ import com.yourorg.appname.core.model.ImageOverlay
 import com.yourorg.appname.core.model.LyricCue
 import com.yourorg.appname.core.model.LyricStyleConfig
 import com.yourorg.appname.core.model.LyricStylePreset
+import com.yourorg.appname.core.model.TextAlignment
 import com.yourorg.appname.core.model.TextAnimation
+import com.yourorg.appname.core.model.TextGlowConfig
 import com.yourorg.appname.core.model.TextOverlay
+import com.yourorg.appname.core.model.TextShadowConfig
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -113,6 +119,16 @@ open class TimelineBitmapOverlay(
         strokeJoin = Paint.Join.ROUND
         strokeCap = Paint.Cap.ROUND
     }
+    private val shadowTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val glowTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val curvePath = Path()
+    private val curveArcRect = RectF()
     private val destRect = RectF()
     private val pillRect = RectF()
 
@@ -286,6 +302,9 @@ open class TimelineBitmapOverlay(
         activeText: ActiveTextOverlay,
     ) {
         val overlay = activeText.overlay
+        val displayText = TextStyleGeometry.applyTextCase(overlay.text, overlay.textCase)
+        if (displayText.isEmpty()) return
+
         val p = activeText.animProgress.coerceIn(0f, 1f)
         val resolutionScale = width / REFERENCE_WIDTH_PX
         val maxWidthPx = (width * MAX_TEXT_WIDTH_FRACTION).roundToInt().coerceAtLeast(1)
@@ -295,9 +314,7 @@ open class TimelineBitmapOverlay(
         var animTranslateY = 0f
         when (overlay.animation) {
             TextAnimation.NONE -> Unit
-            TextAnimation.FADE -> {
-                animAlpha = p
-            }
+            TextAnimation.FADE -> animAlpha = p
             TextAnimation.POP -> {
                 animAlpha = min(1f, p * 2.5f)
                 animScale = popOvershoot(p)
@@ -314,21 +331,59 @@ open class TimelineBitmapOverlay(
 
         val typeface = resolveTypeface(overlay.fontId)
         val fontSizePx = overlay.fontSizeSp * SP_TO_REF_PX * resolutionScale
-        val strokeWidthPx = overlay.strokeWidthPx * resolutionScale
+        val strokeWidthPx = overlay.strokeWidthPx.coerceAtLeast(0f) * resolutionScale
+        val strokeColorInt = overlay.strokeColorArgb.toInt()
+        val hasStroke = strokeWidthPx > 0.1f && Color.alpha(strokeColorInt) > 0 && overlay.strokeOpacity > 0.001f
+        val layoutAlign = when (overlay.alignment) {
+            TextAlignment.LEFT -> Layout.Alignment.ALIGN_NORMAL
+            TextAlignment.CENTER -> Layout.Alignment.ALIGN_CENTER
+            TextAlignment.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
+        }
+        val skewX = if (overlay.isItalic) -0.22f else 0f
 
         fillTextPaint.apply {
             this.typeface = typeface
             textSize = fontSizePx
             color = multiplyAlpha(overlay.colorArgb.toInt(), combinedAlpha)
+            isFakeBoldText = overlay.isBold
+            textSkewX = skewX
+            isUnderlineText = overlay.isUnderline
+            letterSpacing = overlay.letterSpacingEm.coerceIn(-0.05f, 0.40f)
             clearShadowLayer()
+            maskFilter = null
         }
-
-        val layout = buildStaticLayout(overlay.text, fillTextPaint, maxWidthPx)
-        val totalHeight = layout.height.toFloat()
 
         val cx = overlay.xNorm * width
         val cy = overlay.yNorm * height + animTranslateY
         val totalScale = (overlay.scale.coerceIn(0.05f, 3.0f) * animScale).coerceAtLeast(0.05f)
+
+        val isCurved = abs(overlay.curveAmount) > TextStyleGeometry.MIN_CURVE_THRESHOLD
+        if (isCurved) {
+            drawCurvedTextOverlay(
+                targetCanvas = targetCanvas,
+                displayText = displayText,
+                overlay = overlay,
+                cx = cx,
+                cy = cy,
+                totalScale = totalScale,
+                combinedAlpha = combinedAlpha,
+                resolutionScale = resolutionScale,
+                typeface = typeface,
+                fontSizePx = fontSizePx,
+                strokeWidthPx = strokeWidthPx,
+                hasStroke = hasStroke,
+            )
+            return
+        }
+
+        val fillLayout = buildStaticLayout(
+            text = displayText,
+            paint = fillTextPaint,
+            maxWidthPx = maxWidthPx,
+            alignment = layoutAlign,
+            lineSpacingMult = overlay.lineSpacingMultiplier.coerceIn(0.8f, 2.2f),
+        )
+        val totalHeight = fillLayout.height.toFloat()
 
         val saveCount = targetCanvas.save()
         targetCanvas.translate(cx, cy)
@@ -338,34 +393,292 @@ open class TimelineBitmapOverlay(
         targetCanvas.scale(totalScale, totalScale)
         targetCanvas.translate(-maxWidthPx / 2f, -totalHeight / 2f)
 
-        // Optional background pill
-        val bgColorInt = overlay.backgroundColorArgb.toInt()
-        if (Color.alpha(bgColorInt) > 0) {
-            val padH = 14f * resolutionScale
-            val padV = 7f * resolutionScale
-            computeTightBounds(layout, padH, padV, pillRect)
-            bgPaint.color = multiplyAlpha(bgColorInt, combinedAlpha)
-            val corner = 10f * resolutionScale
+        // 1. Background box (supports legacy backgroundColorArgb fallback cleanly)
+        val bgConfig = TextStyleGeometry.resolveEffectiveBackground(overlay)
+        if (bgConfig.enabled && bgConfig.opacity > 0.001f) {
+            val padH = bgConfig.paddingH * resolutionScale
+            val padV = bgConfig.paddingV * resolutionScale
+            computeTightBounds(fillLayout, padH, padV, pillRect)
+            bgPaint.color = multiplyAlpha(bgConfig.colorArgb.toInt(), bgConfig.opacity * combinedAlpha)
+            val corner = bgConfig.cornerRadius * resolutionScale
             targetCanvas.drawRoundRect(pillRect, corner, corner, bgPaint)
         }
 
-        // Stroke pass (crisp rounded outline)
-        val strokeColorInt = overlay.strokeColorArgb.toInt()
-        if (strokeWidthPx > 0.1f && Color.alpha(strokeColorInt) > 0) {
+        // 2. Drop shadow pass (blur <= 0.5f = crisp hard/3D shadow)
+        drawShadowPass(
+            canvas = targetCanvas,
+            text = displayText,
+            shadow = overlay.shadow,
+            combinedAlpha = combinedAlpha,
+            resolutionScale = resolutionScale,
+            typeface = typeface,
+            fontSizePx = fontSizePx,
+            maxWidthPx = maxWidthPx,
+            alignment = layoutAlign,
+            lineSpacingMult = overlay.lineSpacingMultiplier.coerceIn(0.8f, 2.2f),
+            isBold = overlay.isBold,
+            skewX = skewX,
+            isUnderline = overlay.isUnderline,
+            letterSpacingEm = overlay.letterSpacingEm.coerceIn(-0.05f, 0.40f),
+            strokeWidthPx = if (hasStroke) strokeWidthPx else 0f,
+        )
+
+        // 3. Dual-pass neon glow behind text
+        drawGlowPass(
+            canvas = targetCanvas,
+            text = displayText,
+            glow = overlay.glow,
+            combinedAlpha = combinedAlpha,
+            resolutionScale = resolutionScale,
+            typeface = typeface,
+            fontSizePx = fontSizePx,
+            maxWidthPx = maxWidthPx,
+            alignment = layoutAlign,
+            lineSpacingMult = overlay.lineSpacingMultiplier.coerceIn(0.8f, 2.2f),
+            isBold = overlay.isBold,
+            skewX = skewX,
+            isUnderline = overlay.isUnderline,
+            letterSpacingEm = overlay.letterSpacingEm.coerceIn(-0.05f, 0.40f),
+        )
+
+        // 4. Stroke pass
+        if (hasStroke) {
             strokeTextPaint.apply {
                 this.typeface = typeface
                 textSize = fontSizePx
                 strokeWidth = strokeWidthPx
-                color = multiplyAlpha(strokeColorInt, combinedAlpha)
+                color = multiplyAlpha(strokeColorInt, overlay.strokeOpacity.coerceIn(0f, 1f) * combinedAlpha)
+                isFakeBoldText = overlay.isBold
+                textSkewX = skewX
+                isUnderlineText = overlay.isUnderline
+                letterSpacing = overlay.letterSpacingEm.coerceIn(-0.05f, 0.40f)
                 clearShadowLayer()
+                maskFilter = null
             }
-            val strokeLayout = buildStaticLayout(overlay.text, strokeTextPaint, maxWidthPx)
+            val strokeLayout = buildStaticLayout(
+                text = displayText,
+                paint = strokeTextPaint,
+                maxWidthPx = maxWidthPx,
+                alignment = layoutAlign,
+                lineSpacingMult = overlay.lineSpacingMultiplier.coerceIn(0.8f, 2.2f),
+            )
             strokeLayout.draw(targetCanvas)
         }
 
-        // Fill pass
-        layout.draw(targetCanvas)
+        // 5. Fill pass
+        fillLayout.draw(targetCanvas)
         targetCanvas.restoreToCount(saveCount)
+    }
+
+    private fun drawCurvedTextOverlay(
+        targetCanvas: Canvas,
+        displayText: String,
+        overlay: TextOverlay,
+        cx: Float,
+        cy: Float,
+        totalScale: Float,
+        combinedAlpha: Float,
+        resolutionScale: Float,
+        typeface: Typeface,
+        fontSizePx: Float,
+        strokeWidthPx: Float,
+        hasStroke: Boolean,
+    ) {
+        val lines = displayText.split('\n')
+        val lineHeight = fontSizePx * overlay.lineSpacingMultiplier.coerceIn(0.8f, 2.2f)
+        val totalHeight = lineHeight * lines.size
+        val skewX = if (overlay.isItalic) -0.22f else 0f
+        val letterSpace = overlay.letterSpacingEm.coerceIn(-0.05f, 0.40f)
+        val strokeColorInt = overlay.strokeColorArgb.toInt()
+
+        val saveCount = targetCanvas.save()
+        targetCanvas.translate(cx, cy)
+        if (overlay.rotationDegrees != 0f) {
+            targetCanvas.rotate(overlay.rotationDegrees)
+        }
+        targetCanvas.scale(totalScale, totalScale)
+
+        lines.forEachIndexed { idx, line ->
+            if (line.isEmpty()) return@forEachIndexed
+            val textWidth = fillTextPaint.measureText(line)
+            val geom = TextStyleGeometry.computeCurveArcGeometry(textWidth, overlay.curveAmount)
+                ?: return@forEachIndexed
+            val lineCenterY = -totalHeight / 2f + lineHeight * (idx + 0.5f)
+            val r = geom.radius
+
+            curvePath.reset()
+            if (geom.archDown) {
+                // Rainbow: center below baseline, clockwise from top-left
+                val centerY = lineCenterY + r
+                curveArcRect.set(-r, centerY - r, r, centerY + r)
+                curvePath.addArc(curveArcRect, -90f - geom.sweepDegrees / 2f, geom.sweepDegrees)
+            } else {
+                // Smile: center above baseline, counter-clockwise from bottom-left
+                val centerY = lineCenterY - r
+                curveArcRect.set(-r, centerY - r, r, centerY + r)
+                curvePath.addArc(curveArcRect, 90f + geom.sweepDegrees / 2f, -geom.sweepDegrees)
+            }
+
+            fun configureBase(p: TextPaint) {
+                p.typeface = typeface
+                p.textSize = fontSizePx
+                p.textAlign = Paint.Align.CENTER
+                p.isFakeBoldText = overlay.isBold
+                p.textSkewX = skewX
+                p.isUnderlineText = overlay.isUnderline
+                p.letterSpacing = letterSpace
+                p.clearShadowLayer()
+                p.maskFilter = null
+            }
+
+            // 1. Drop shadow
+            if (overlay.shadow.enabled && overlay.shadow.opacity > 0.001f) {
+                val (dx, dy) = TextStyleGeometry.computeShadowOffset(
+                    overlay.shadow.distance * resolutionScale,
+                    overlay.shadow.angleDegrees,
+                )
+                val blurPx = overlay.shadow.blurRadius * resolutionScale
+                configureBase(shadowTextPaint)
+                shadowTextPaint.style = if (hasStroke) Paint.Style.FILL_AND_STROKE else Paint.Style.FILL
+                shadowTextPaint.strokeWidth = if (hasStroke) strokeWidthPx else 0f
+                shadowTextPaint.color = multiplyAlpha(overlay.shadow.colorArgb.toInt(), overlay.shadow.opacity * combinedAlpha)
+                shadowTextPaint.maskFilter = if (blurPx > 0.5f) BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL) else null
+                val s = targetCanvas.save()
+                targetCanvas.translate(dx, dy)
+                targetCanvas.drawTextOnPath(line, curvePath, 0f, 0f, shadowTextPaint)
+                targetCanvas.restoreToCount(s)
+                shadowTextPaint.maskFilter = null
+            }
+
+            // 2. Dual-pass glow
+            if (overlay.glow.enabled && overlay.glow.intensity > 0.001f) {
+                val outerBlur = (overlay.glow.radius * resolutionScale).coerceAtLeast(1f)
+                val innerBlur = (overlay.glow.radius * 0.35f * resolutionScale).coerceAtLeast(1f)
+                val glowColor = overlay.glow.colorArgb.toInt()
+                configureBase(glowTextPaint)
+                glowTextPaint.style = Paint.Style.FILL_AND_STROKE
+                glowTextPaint.strokeWidth = 2f * resolutionScale
+
+                glowTextPaint.color = multiplyAlpha(glowColor, 0.65f * overlay.glow.intensity * combinedAlpha)
+                glowTextPaint.maskFilter = BlurMaskFilter(outerBlur, BlurMaskFilter.Blur.NORMAL)
+                targetCanvas.drawTextOnPath(line, curvePath, 0f, 0f, glowTextPaint)
+
+                glowTextPaint.color = multiplyAlpha(glowColor, 0.90f * overlay.glow.intensity * combinedAlpha)
+                glowTextPaint.maskFilter = BlurMaskFilter(innerBlur, BlurMaskFilter.Blur.NORMAL)
+                targetCanvas.drawTextOnPath(line, curvePath, 0f, 0f, glowTextPaint)
+                glowTextPaint.maskFilter = null
+            }
+
+            // 3. Stroke
+            if (hasStroke) {
+                configureBase(strokeTextPaint)
+                strokeTextPaint.style = Paint.Style.STROKE
+                strokeTextPaint.strokeWidth = strokeWidthPx
+                strokeTextPaint.color = multiplyAlpha(strokeColorInt, overlay.strokeOpacity.coerceIn(0f, 1f) * combinedAlpha)
+                targetCanvas.drawTextOnPath(line, curvePath, 0f, 0f, strokeTextPaint)
+            }
+
+            // 4. Fill
+            configureBase(fillTextPaint)
+            fillTextPaint.style = Paint.Style.FILL
+            fillTextPaint.color = multiplyAlpha(overlay.colorArgb.toInt(), combinedAlpha)
+            targetCanvas.drawTextOnPath(line, curvePath, 0f, 0f, fillTextPaint)
+            fillTextPaint.textAlign = Paint.Align.LEFT
+        }
+        targetCanvas.restoreToCount(saveCount)
+    }
+
+    private fun drawShadowPass(
+        canvas: Canvas,
+        text: CharSequence,
+        shadow: TextShadowConfig,
+        combinedAlpha: Float,
+        resolutionScale: Float,
+        typeface: Typeface,
+        fontSizePx: Float,
+        maxWidthPx: Int,
+        alignment: Layout.Alignment,
+        lineSpacingMult: Float,
+        isBold: Boolean,
+        skewX: Float,
+        isUnderline: Boolean,
+        letterSpacingEm: Float,
+        strokeWidthPx: Float,
+    ) {
+        if (!shadow.enabled || shadow.opacity <= 0.001f) return
+        val (dx, dy) = TextStyleGeometry.computeShadowOffset(
+            shadow.distance * resolutionScale,
+            shadow.angleDegrees,
+        )
+        val blurPx = shadow.blurRadius * resolutionScale
+        shadowTextPaint.apply {
+            this.typeface = typeface
+            textSize = fontSizePx
+            style = if (strokeWidthPx > 0.1f) Paint.Style.FILL_AND_STROKE else Paint.Style.FILL
+            strokeWidth = strokeWidthPx
+            color = multiplyAlpha(shadow.colorArgb.toInt(), shadow.opacity.coerceIn(0f, 1f) * combinedAlpha)
+            isFakeBoldText = isBold
+            textSkewX = skewX
+            isUnderlineText = isUnderline
+            letterSpacing = letterSpacingEm
+            clearShadowLayer()
+            maskFilter = if (blurPx > 0.5f) {
+                BlurMaskFilter(blurPx, BlurMaskFilter.Blur.NORMAL)
+            } else {
+                null
+            }
+        }
+        val layout = buildStaticLayout(text, shadowTextPaint, maxWidthPx, alignment, lineSpacingMult)
+        val save = canvas.save()
+        canvas.translate(dx, dy)
+        layout.draw(canvas)
+        canvas.restoreToCount(save)
+        shadowTextPaint.maskFilter = null
+    }
+
+    private fun drawGlowPass(
+        canvas: Canvas,
+        text: CharSequence,
+        glow: TextGlowConfig,
+        combinedAlpha: Float,
+        resolutionScale: Float,
+        typeface: Typeface,
+        fontSizePx: Float,
+        maxWidthPx: Int,
+        alignment: Layout.Alignment,
+        lineSpacingMult: Float,
+        isBold: Boolean,
+        skewX: Float,
+        isUnderline: Boolean,
+        letterSpacingEm: Float,
+    ) {
+        if (!glow.enabled || glow.intensity <= 0.001f) return
+        val glowColor = glow.colorArgb.toInt()
+        val outerBlur = (glow.radius * resolutionScale).coerceAtLeast(1f)
+        val innerBlur = (glow.radius * 0.35f * resolutionScale).coerceAtLeast(1f)
+
+        glowTextPaint.apply {
+            this.typeface = typeface
+            textSize = fontSizePx
+            style = Paint.Style.FILL_AND_STROKE
+            strokeWidth = 2f * resolutionScale
+            isFakeBoldText = isBold
+            textSkewX = skewX
+            isUnderlineText = isUnderline
+            letterSpacing = letterSpacingEm
+            clearShadowLayer()
+        }
+
+        // Outer wide halo
+        glowTextPaint.color = multiplyAlpha(glowColor, 0.65f * glow.intensity.coerceIn(0f, 1f) * combinedAlpha)
+        glowTextPaint.maskFilter = BlurMaskFilter(outerBlur, BlurMaskFilter.Blur.NORMAL)
+        buildStaticLayout(text, glowTextPaint, maxWidthPx, alignment, lineSpacingMult).draw(canvas)
+
+        // Inner hot core
+        glowTextPaint.color = multiplyAlpha(glowColor, 0.90f * glow.intensity.coerceIn(0f, 1f) * combinedAlpha)
+        glowTextPaint.maskFilter = BlurMaskFilter(innerBlur, BlurMaskFilter.Blur.NORMAL)
+        buildStaticLayout(text, glowTextPaint, maxWidthPx, alignment, lineSpacingMult).draw(canvas)
+        glowTextPaint.maskFilter = null
     }
 
     private fun drawLyricCue(
@@ -381,6 +694,12 @@ open class TimelineBitmapOverlay(
         val baseFontSizePx = style.textSizeSp * SP_TO_REF_PX * resolutionScale
         val textColor = style.textColorArgb.toInt()
         val highlightColor = style.highlightColorArgb.toInt()
+        val effectiveFontSize = if (style.preset == LyricStylePreset.BOLD_REEL) {
+            baseFontSizePx * 1.12f
+        } else {
+            baseFontSizePx
+        }
+        val letterSpace = style.letterSpacingEm.coerceIn(-0.05f, 0.40f)
 
         val uppercase = style.preset == LyricStylePreset.BOLD_REEL
         val plainText = buildLyricPlainText(activeLyric.cue, uppercase)
@@ -396,17 +715,14 @@ open class TimelineBitmapOverlay(
 
         fillTextPaint.apply {
             this.typeface = typeface
-            textSize = if (style.preset == LyricStylePreset.BOLD_REEL) {
-                baseFontSizePx * 1.12f
-            } else {
-                baseFontSizePx
-            }
+            textSize = effectiveFontSize
             color = textColor
-            if (style.preset == LyricStylePreset.MINIMAL_CENTER) {
-                setShadowLayer(6f * resolutionScale, 0f, 2f * resolutionScale, Color.argb(190, 0, 0, 0))
-            } else {
-                clearShadowLayer()
-            }
+            isFakeBoldText = false
+            textSkewX = 0f
+            isUnderlineText = false
+            letterSpacing = letterSpace
+            clearShadowLayer()
+            maskFilter = null
         }
 
         val fillLayout = buildStaticLayout(styledText, fillTextPaint, maxWidthPx)
@@ -417,42 +733,81 @@ open class TimelineBitmapOverlay(
         val saveCount = targetCanvas.save()
         targetCanvas.translate(cx - maxWidthPx / 2f, cy - totalHeight / 2f)
 
-        when (style.preset) {
-            LyricStylePreset.PILL_BOX -> {
-                val padH = 16f * resolutionScale
-                val padV = 8f * resolutionScale
-                computeTightBounds(fillLayout, padH, padV, pillRect)
-                bgPaint.color = Color.argb(185, 10, 10, 14)
-                val corner = 12f * resolutionScale
-                targetCanvas.drawRoundRect(pillRect, corner, corner, bgPaint)
-            }
+        if (style.preset == LyricStylePreset.PILL_BOX) {
+            val padH = 16f * resolutionScale
+            val padV = 8f * resolutionScale
+            computeTightBounds(fillLayout, padH, padV, pillRect)
+            bgPaint.color = Color.argb(185, 10, 10, 14)
+            val corner = 12f * resolutionScale
+            targetCanvas.drawRoundRect(pillRect, corner, corner, bgPaint)
+        }
 
-            LyricStylePreset.KARAOKE_HIGHLIGHT,
-            LyricStylePreset.BOLD_REEL,
-            -> {
-                val strokeWidthPx = if (style.preset == LyricStylePreset.BOLD_REEL) {
-                    6.5f * resolutionScale
-                } else {
-                    4.5f * resolutionScale
-                }
-                strokeTextPaint.apply {
-                    this.typeface = typeface
-                    textSize = fillTextPaint.textSize
-                    strokeWidth = strokeWidthPx
-                    color = Color.BLACK
-                    clearShadowLayer()
-                }
-                // Pass plain/size-matched text to stroke pass so ForegroundColorSpan doesn't tint outline
-                val strokeSource = if (style.preset == LyricStylePreset.BOLD_REEL) {
-                    buildBoldReelStrokeSpannable(activeLyric.cue, activeLyric.wordIndex)
-                } else {
-                    plainText
-                }
-                val strokeLayout = buildStaticLayout(strokeSource, strokeTextPaint, maxWidthPx)
-                strokeLayout.draw(targetCanvas)
-            }
+        val strokeWidthPx = when (style.preset) {
+            LyricStylePreset.BOLD_REEL -> max(style.strokeWidthPx, 6.5f) * resolutionScale
+            LyricStylePreset.KARAOKE_HIGHLIGHT -> style.strokeWidthPx.coerceAtLeast(0f) * resolutionScale
+            LyricStylePreset.MINIMAL_CENTER, LyricStylePreset.PILL_BOX ->
+                style.strokeWidthPx.coerceAtLeast(0f) * resolutionScale
+        }
+        val strokeSource = if (style.preset == LyricStylePreset.BOLD_REEL) {
+            buildBoldReelStrokeSpannable(activeLyric.cue, activeLyric.wordIndex)
+        } else {
+            plainText
+        }
 
-            LyricStylePreset.MINIMAL_CENTER -> Unit
+        // Shadow pass for lyrics
+        drawShadowPass(
+            canvas = targetCanvas,
+            text = strokeSource,
+            shadow = style.shadow,
+            combinedAlpha = 1f,
+            resolutionScale = resolutionScale,
+            typeface = typeface,
+            fontSizePx = effectiveFontSize,
+            maxWidthPx = maxWidthPx,
+            alignment = Layout.Alignment.ALIGN_CENTER,
+            lineSpacingMult = 1.08f,
+            isBold = false,
+            skewX = 0f,
+            isUnderline = false,
+            letterSpacingEm = letterSpace,
+            strokeWidthPx = strokeWidthPx,
+        )
+
+        // Glow pass for lyrics
+        drawGlowPass(
+            canvas = targetCanvas,
+            text = strokeSource,
+            glow = style.glow,
+            combinedAlpha = 1f,
+            resolutionScale = resolutionScale,
+            typeface = typeface,
+            fontSizePx = effectiveFontSize,
+            maxWidthPx = maxWidthPx,
+            alignment = Layout.Alignment.ALIGN_CENTER,
+            lineSpacingMult = 1.08f,
+            isBold = false,
+            skewX = 0f,
+            isUnderline = false,
+            letterSpacingEm = letterSpace,
+        )
+
+        // Stroke pass (uncolored text so ForegroundColorSpan doesn't tint outline)
+        val hasStroke = strokeWidthPx > 0.1f && Color.alpha(style.strokeColorArgb.toInt()) > 0
+        if (hasStroke) {
+            strokeTextPaint.apply {
+                this.typeface = typeface
+                textSize = effectiveFontSize
+                strokeWidth = strokeWidthPx
+                color = style.strokeColorArgb.toInt()
+                isFakeBoldText = false
+                textSkewX = 0f
+                isUnderlineText = false
+                letterSpacing = letterSpace
+                clearShadowLayer()
+                maskFilter = null
+            }
+            val strokeLayout = buildStaticLayout(strokeSource, strokeTextPaint, maxWidthPx)
+            strokeLayout.draw(targetCanvas)
         }
 
         fillLayout.draw(targetCanvas)
@@ -554,11 +909,13 @@ open class TimelineBitmapOverlay(
         text: CharSequence,
         paint: TextPaint,
         maxWidthPx: Int,
+        alignment: Layout.Alignment = Layout.Alignment.ALIGN_CENTER,
+        lineSpacingMult: Float = 1.08f,
     ): StaticLayout = StaticLayout.Builder
         .obtain(text, 0, text.length, paint, maxWidthPx)
-        .setAlignment(Layout.Alignment.ALIGN_CENTER)
+        .setAlignment(alignment)
         .setIncludePad(false)
-        .setLineSpacing(0f, 1.08f)
+        .setLineSpacing(0f, lineSpacingMult)
         .build()
 
     private fun computeTightBounds(

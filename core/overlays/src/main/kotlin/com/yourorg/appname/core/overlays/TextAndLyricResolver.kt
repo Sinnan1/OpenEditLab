@@ -95,6 +95,9 @@ object TextAndLyricResolver {
             if (i > 0) sb.append('|')
             val item = activeTexts[i]
             val o = item.overlay
+            val sh = o.shadow
+            val gl = o.glow
+            val bg = o.background
             sb.append("T:")
                 .append(o.id).append(':')
                 .append(o.text).append(':')
@@ -103,6 +106,7 @@ object TextAndLyricResolver {
                 .append(o.colorArgb).append(':')
                 .append(o.strokeColorArgb).append(':')
                 .append(fmt(o.strokeWidthPx)).append(':')
+                .append(fmt(o.strokeOpacity)).append(':')
                 .append(o.backgroundColorArgb).append(':')
                 .append(fmt(o.xNorm)).append(':')
                 .append(fmt(o.yNorm)).append(':')
@@ -111,11 +115,26 @@ object TextAndLyricResolver {
                 .append(fmt(o.opacity)).append(':')
                 .append(o.animation.ordinal).append(':')
                 .append(fmt(item.animProgress)).append(':')
-                .append(o.zIndex)
+                .append(o.zIndex).append(':')
+                .append(o.alignment.ordinal).append(':')
+                .append(fmt(o.letterSpacingEm)).append(':')
+                .append(fmt(o.lineSpacingMultiplier)).append(':')
+                .append(o.isBold).append(':')
+                .append(o.isItalic).append(':')
+                .append(o.isUnderline).append(':')
+                .append(o.textCase.ordinal).append(':')
+                .append(fmt(o.curveAmount)).append(':')
+                .append(sh.enabled).append(',').append(sh.colorArgb).append(',').append(fmt(sh.opacity)).append(',')
+                .append(fmt(sh.blurRadius)).append(',').append(fmt(sh.distance)).append(',').append(fmt(sh.angleDegrees)).append(':')
+                .append(gl.enabled).append(',').append(gl.colorArgb).append(',').append(fmt(gl.intensity)).append(',').append(fmt(gl.radius)).append(':')
+                .append(bg.enabled).append(',').append(bg.colorArgb).append(',').append(fmt(bg.opacity)).append(',')
+                .append(fmt(bg.cornerRadius)).append(',').append(fmt(bg.paddingH)).append(',').append(fmt(bg.paddingV))
         }
 
         if (activeLyric != null) {
             if (sb.isNotEmpty()) sb.append("||")
+            val ls = lyricStyle.shadow
+            val lg = lyricStyle.glow
             sb.append("L:")
                 .append(activeLyric.cue.id).append(':')
                 .append(activeLyric.cue.text).append(':')
@@ -125,7 +144,13 @@ object TextAndLyricResolver {
                 .append(fmt(lyricStyle.yNorm)).append(':')
                 .append(fmt(lyricStyle.textSizeSp)).append(':')
                 .append(lyricStyle.textColorArgb).append(':')
-                .append(lyricStyle.highlightColorArgb)
+                .append(lyricStyle.highlightColorArgb).append(':')
+                .append(fmt(lyricStyle.strokeWidthPx)).append(':')
+                .append(lyricStyle.strokeColorArgb).append(':')
+                .append(fmt(lyricStyle.letterSpacingEm)).append(':')
+                .append(ls.enabled).append(',').append(ls.colorArgb).append(',').append(fmt(ls.opacity)).append(',')
+                .append(fmt(ls.blurRadius)).append(',').append(fmt(ls.distance)).append(',').append(fmt(ls.angleDegrees)).append(':')
+                .append(lg.enabled).append(',').append(lg.colorArgb).append(',').append(fmt(lg.intensity)).append(',').append(fmt(lg.radius))
         }
 
         return sb.toString()

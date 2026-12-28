@@ -4,8 +4,13 @@ import com.yourorg.appname.core.model.LyricCue
 import com.yourorg.appname.core.model.LyricStyleConfig
 import com.yourorg.appname.core.model.LyricStylePreset
 import com.yourorg.appname.core.model.LyricWord
+import com.yourorg.appname.core.model.TextAlignment
 import com.yourorg.appname.core.model.TextAnimation
+import com.yourorg.appname.core.model.TextBackgroundConfig
+import com.yourorg.appname.core.model.TextCase
+import com.yourorg.appname.core.model.TextGlowConfig
 import com.yourorg.appname.core.model.TextOverlay
+import com.yourorg.appname.core.model.TextShadowConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
@@ -123,5 +128,58 @@ class TextAndLyricResolverTest {
                 style.copy(preset = LyricStylePreset.PILL_BOX),
             ),
         )
+    }
+
+    @Test
+    fun signatureReflectsEveryNewTextAndLyricStudioProperty() {
+        val baseOverlay = TextOverlay(id = "t1", text = "Studio", startUs = 0L, endUs = 2_000_000L)
+        val baseText = ActiveTextOverlay(overlay = baseOverlay, animProgress = 1f)
+        val baseLyric = ActiveLyric(
+            cue = LyricCue(id = "l1", text = "Beat", startUs = 0L, endUs = 2_000_000L),
+            wordIndex = 0,
+        )
+        val baseStyle = LyricStyleConfig()
+        val baseSig = TextAndLyricResolver.computeTextAndLyricSignature(listOf(baseText), baseLyric, baseStyle)
+
+        val mutatedOverlays = listOf(
+            baseOverlay.copy(strokeOpacity = 0.4f),
+            baseOverlay.copy(shadow = TextShadowConfig(enabled = true)),
+            baseOverlay.copy(glow = TextGlowConfig(enabled = true)),
+            baseOverlay.copy(background = TextBackgroundConfig(enabled = true)),
+            baseOverlay.copy(alignment = TextAlignment.RIGHT),
+            baseOverlay.copy(letterSpacingEm = 0.12f),
+            baseOverlay.copy(lineSpacingMultiplier = 1.6f),
+            baseOverlay.copy(isBold = true),
+            baseOverlay.copy(isItalic = true),
+            baseOverlay.copy(isUnderline = true),
+            baseOverlay.copy(textCase = TextCase.UPPERCASE),
+            baseOverlay.copy(curveAmount = 0.35f),
+        )
+        for (mutated in mutatedOverlays) {
+            assertNotEquals(
+                "Expected signature change for $mutated",
+                baseSig,
+                TextAndLyricResolver.computeTextAndLyricSignature(
+                    listOf(baseText.copy(overlay = mutated)),
+                    baseLyric,
+                    baseStyle,
+                ),
+            )
+        }
+
+        val mutatedStyles = listOf(
+            baseStyle.copy(shadow = baseStyle.shadow.copy(enabled = false)),
+            baseStyle.copy(glow = TextGlowConfig(enabled = true)),
+            baseStyle.copy(strokeWidthPx = 8f),
+            baseStyle.copy(strokeColorArgb = 0xFFFF0000L),
+            baseStyle.copy(letterSpacingEm = 0.1f),
+        )
+        for (mutated in mutatedStyles) {
+            assertNotEquals(
+                "Expected signature change for lyric style $mutated",
+                baseSig,
+                TextAndLyricResolver.computeTextAndLyricSignature(listOf(baseText), baseLyric, mutated),
+            )
+        }
     }
 }

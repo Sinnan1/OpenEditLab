@@ -1,0 +1,23 @@
+Bundled Font Licenses (100% Offline, F-Droid Clean)
+====================================================
+Source: Official Google Fonts Repository (https://github.com/google/fonts)
+
+SIL Open Font License 1.1 (OFL-1.1):
+1. montserrat_extrabold.ttf   — Montserrat (Copyright The Montserrat Project Authors)
+2. poppins_bold.ttf           — Poppins (Copyright Indian Type Foundry)
+3. anton_regular.ttf          — Anton (Copyright Vernon Adams)
+4. bebas_neue_regular.ttf     — Bebas Neue (Copyright The Bebas Neue Project Authors)
+5. oswald_bold.ttf            — Oswald (Copyright The Oswald Project Authors)
+6. playfair_display_bold.ttf  — Playfair Display (Copyright The Playfair Display Project Authors)
+7. caveat_bold.ttf            — Caveat (Copyright The Caveat Project Authors)
+8. space_mono_bold.ttf        — Space Mono (Copyright Colophon Foundry)
+9. russo_one_regular.ttf      — Russo One (Copyright Jovanny Lemonad)
+10. noto_nastaliq_urdu_bold.ttf — Noto Nastaliq Urdu (Copyright The Noto Project Authors)
+
+Apache License 2.0 (Apache-2.0):
+11. permanent_marker.ttf      — Permanent Marker (Copyright Font Diner)
+12. special_elite_regular.ttf — Special Elite (Copyright Astigmatic One Eye Typographic Institute)
+
+Full license texts:
+- SIL OFL 1.1: https://openfontlicense.org
+- Apache-2.0:  https://www.apache.org/licenses/LICENSE-2.0

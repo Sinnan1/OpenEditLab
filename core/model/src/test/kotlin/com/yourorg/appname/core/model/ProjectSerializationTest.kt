@@ -92,7 +92,7 @@ class ProjectSerializationTest {
                     text = "Hello World",
                     startUs = 0L,
                     endUs = 2_000_000L,
-                    fontId = "mono",
+                    fontId = "montserrat_extrabold",
                     xNorm = 0.3f,
                     yNorm = 0.8f,
                     scale = 1.5f,
@@ -100,7 +100,38 @@ class ProjectSerializationTest {
                     fontSizeSp = 38f,
                     strokeColorArgb = 0xFF112233L,
                     strokeWidthPx = 6f,
+                    strokeOpacity = 0.85f,
                     backgroundColorArgb = 0xAA000000L,
+                    shadow = TextShadowConfig(
+                        enabled = true,
+                        colorArgb = 0xFF111122L,
+                        opacity = 0.9f,
+                        blurRadius = 12f,
+                        distance = 7f,
+                        angleDegrees = 135f,
+                    ),
+                    glow = TextGlowConfig(
+                        enabled = true,
+                        colorArgb = 0xFF00D1FFL,
+                        intensity = 0.8f,
+                        radius = 22f,
+                    ),
+                    background = TextBackgroundConfig(
+                        enabled = true,
+                        colorArgb = 0xFF101018L,
+                        opacity = 0.78f,
+                        cornerRadius = 16f,
+                        paddingH = 24f,
+                        paddingV = 12f,
+                    ),
+                    alignment = TextAlignment.LEFT,
+                    letterSpacingEm = 0.08f,
+                    lineSpacingMultiplier = 1.4f,
+                    isBold = true,
+                    isItalic = true,
+                    isUnderline = true,
+                    textCase = TextCase.UPPERCASE,
+                    curveAmount = -0.45f,
                     rotationDegrees = -8.5f,
                     opacity = 0.9f,
                     animation = TextAnimation.POP,
@@ -126,6 +157,23 @@ class ProjectSerializationTest {
                 textSizeSp = 30f,
                 textColorArgb = 0xFFFFFFFF,
                 highlightColorArgb = 0xFFFFD60A,
+                shadow = TextShadowConfig(
+                    enabled = true,
+                    colorArgb = 0xFF000000L,
+                    opacity = 0.8f,
+                    blurRadius = 10f,
+                    distance = 4f,
+                    angleDegrees = 60f,
+                ),
+                glow = TextGlowConfig(
+                    enabled = true,
+                    colorArgb = 0xFFFF5E3AL,
+                    intensity = 0.65f,
+                    radius = 18f,
+                ),
+                strokeWidthPx = 6f,
+                strokeColorArgb = 0xFF220011L,
+                letterSpacingEm = 0.05f,
             ),
         )
 
@@ -241,7 +289,24 @@ class ProjectSerializationTest {
         assertEquals(TextAnimation.NONE, t.animation)
         assertEquals(0, t.zIndex)
         assertEquals(2_500_000L, t.durationUs)
+        assertEquals(1f, t.strokeOpacity)
+        assertEquals(TextShadowConfig(), t.shadow)
+        assertEquals(TextGlowConfig(), t.glow)
+        assertEquals(TextBackgroundConfig(), t.background)
+        assertEquals(TextAlignment.CENTER, t.alignment)
+        assertEquals(0f, t.letterSpacingEm)
+        assertEquals(1.15f, t.lineSpacingMultiplier)
+        assertFalse(t.isBold)
+        assertFalse(t.isItalic)
+        assertFalse(t.isUnderline)
+        assertEquals(TextCase.NORMAL, t.textCase)
+        assertEquals(0f, t.curveAmount)
         assertEquals(LyricStyleConfig(), decoded.lyricStyle)
+        assertTrue(decoded.lyricStyle.shadow.enabled)
+        assertFalse(decoded.lyricStyle.glow.enabled)
+        assertEquals(4f, decoded.lyricStyle.strokeWidthPx)
+        assertEquals(0xFF000000L, decoded.lyricStyle.strokeColorArgb)
+        assertEquals(0f, decoded.lyricStyle.letterSpacingEm)
     }
 
     @Test

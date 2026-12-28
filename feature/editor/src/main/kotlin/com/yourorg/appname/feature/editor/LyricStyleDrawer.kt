@@ -35,12 +35,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yourorg.appname.core.model.LyricStyleConfig
 import com.yourorg.appname.core.model.LyricStylePreset
+import com.yourorg.appname.core.overlays.FontCategory
+import com.yourorg.appname.core.overlays.FontRegistry
 import com.yourorg.appname.core.overlays.FontSpec
 import kotlin.math.roundToInt
 
@@ -50,6 +53,33 @@ private val LyricStyleBorder = Color(0xFF282832)
 private val LyricStyleAccent = Color(0xFF00D1FF)
 private val LyricStyleTextPrimary = Color(0xFFF4F4F7)
 private val LyricStyleTextMuted = Color(0xFF8A8A98)
+
+@Composable
+private fun LyricEffectChip(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (active) LyricStyleAccent.copy(alpha = 0.18f) else LyricStyleSurface)
+            .border(
+                width = 1.dp,
+                color = if (active) LyricStyleAccent else LyricStyleBorder,
+                shape = RoundedCornerShape(8.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+    ) {
+        Text(
+            text = if (active) "$label: ON" else "$label: OFF",
+            color = if (active) LyricStyleAccent else LyricStyleTextMuted,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
 
 private val LyricHighlightSwatches = listOf(
     0xFF00D1FFL,
@@ -64,12 +94,15 @@ private val LyricHighlightSwatches = listOf(
 fun LyricStyleDrawer(
     currentStyle: LyricStyleConfig,
     availableFonts: List<FontSpec>,
+    fontRegistry: FontRegistry? = null,
     onLiveChange: (LyricStyleConfig) -> Unit,
     onCommit: (LyricStyleConfig) -> Unit,
     onImportFontClick: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val resolvedRegistry = fontRegistry ?: remember(context) { FontRegistry(context) }
     var draft by remember(currentStyle) { mutableStateOf(currentStyle) }
 
     fun updateStyle(next: LyricStyleConfig, commitNow: Boolean = false) {
@@ -167,6 +200,9 @@ fun LyricStyleDrawer(
             ) {
                 availableFonts.forEach { font ->
                     val selected = draft.fontId == font.id
+                    val composeFamily = remember(font.id) {
+                        FontFamily(resolvedRegistry.loadTypeface(font.id))
+                    }
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
@@ -182,9 +218,10 @@ fun LyricStyleDrawer(
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                     ) {
                         Text(
-                            text = font.displayName,
+                            text = if (font.category == FontCategory.SCRIPT) "${font.displayName} ابجد" else font.displayName,
                             color = if (selected) LyricStyleAccent else LyricStyleTextMuted,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
+                            fontFamily = composeFamily,
                             fontWeight = FontWeight.Medium,
                         )
                     }
@@ -212,6 +249,34 @@ fun LyricStyleDrawer(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                     )
+                }
+            }
+
+            // Quick Shadow / Glow / Stroke toggles for burned-in Whisper captions
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val hasStroke = draft.strokeWidthPx > 0.1f
+                LyricEffectChip("Shadow", draft.shadow.enabled) {
+                    updateStyle(draft.copy(shadow = draft.shadow.copy(enabled = !draft.shadow.enabled)), commitNow = true)
+                }
+                LyricEffectChip("Glow", draft.glow.enabled) {
+                    updateStyle(
+                        draft.copy(
+                            glow = draft.glow.copy(
+                                enabled = !draft.glow.enabled,
+                                colorArgb = draft.highlightColorArgb,
+                            ),
+                        ),
+                        commitNow = true,
+                    )
+                }
+                LyricEffectChip("Stroke", hasStroke) {
+                    updateStyle(draft.copy(strokeWidthPx = if (hasStroke) 0f else 4f), commitNow = true)
                 }
             }
 

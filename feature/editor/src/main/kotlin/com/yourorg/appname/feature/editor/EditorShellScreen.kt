@@ -945,6 +945,7 @@ fun EditorShellScreen(
                     TextEditorDrawer(
                         overlay = liveTextPreview?.takeIf { it.id == selectedTextOverlay.id } ?: selectedTextOverlay,
                         availableFonts = uiState.availableFonts,
+                        fontRegistry = resolvedFontRegistry,
                         onLiveChange = { updated ->
                             liveTextPreview = updated
                             liveTextTransformHolder.setOverride(updated)
@@ -977,6 +978,7 @@ fun EditorShellScreen(
                     LyricStyleDrawer(
                         currentStyle = liveLyricStyleOverride ?: project?.lyricStyle ?: LyricStyleConfig(),
                         availableFonts = uiState.availableFonts,
+                        fontRegistry = resolvedFontRegistry,
                         onLiveChange = { style ->
                             liveLyricStyleOverride = style
                             previewController.refreshCurrentFrameThrottled()

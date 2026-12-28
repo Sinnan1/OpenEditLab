@@ -598,4 +598,105 @@ class TimelineOperationsTest {
         assertEquals(1_000_000L, rippledDelete.imageOverlays.first { it.id == "img-late" }.startUs)
         assertEquals(0L, rippledDelete.audioClips.single().timelineStartUs)
     }
+
+    @Test
+    fun textAndLyricRichStyleFieldsAreClampedSafely() {
+        val base = baseProject(listOf(clip("v1", 5_000_000L)))
+        val withText = TimelineOperations.addTextOverlay(
+            project = base,
+            overlay = TextOverlay(
+                id = "t1",
+                text = "Styled",
+                startUs = 0L,
+                endUs = 2_000_000L,
+                strokeWidthPx = 99f,
+                strokeOpacity = -2f,
+                shadow = TextShadowConfig(
+                    enabled = true,
+                    opacity = 3f,
+                    blurRadius = 100f,
+                    distance = 80f,
+                    angleDegrees = 225f,
+                ),
+                glow = TextGlowConfig(
+                    enabled = true,
+                    intensity = -1f,
+                    radius = 0.5f,
+                ),
+                background = TextBackgroundConfig(
+                    enabled = true,
+                    opacity = 5f,
+                    cornerRadius = 120f,
+                    paddingH = -10f,
+                    paddingV = 99f,
+                ),
+                letterSpacingEm = 1.5f,
+                lineSpacingMultiplier = 0.2f,
+                curveAmount = -3f,
+            ),
+        )
+        val t = withText.textOverlays.single()
+        assertEquals(24f, t.strokeWidthPx)
+        assertEquals(0f, t.strokeOpacity)
+        assertEquals(1f, t.shadow.opacity)
+        assertEquals(40f, t.shadow.blurRadius)
+        assertEquals(30f, t.shadow.distance)
+        assertEquals(-135f, t.shadow.angleDegrees, 0.001f)
+        assertEquals(0f, t.glow.intensity)
+        assertEquals(2f, t.glow.radius)
+        assertEquals(1f, t.background.opacity)
+        assertEquals(48f, t.background.cornerRadius)
+        assertEquals(0f, t.background.paddingH)
+        assertEquals(40f, t.background.paddingV)
+        assertEquals(0.40f, t.letterSpacingEm)
+        assertEquals(0.8f, t.lineSpacingMultiplier)
+        assertEquals(-1f, t.curveAmount)
+
+        // Verify updateTextOverlay clamps upper/lower bounds on the other side too
+        val updatedText = TimelineOperations.updateTextOverlay(
+            project = withText,
+            overlay = t.copy(
+                strokeOpacity = 2.5f,
+                shadow = t.shadow.copy(opacity = -1f, blurRadius = -5f, distance = -2f, angleDegrees = -200f),
+                glow = t.glow.copy(intensity = 4f, radius = 99f),
+                background = t.background.copy(opacity = -0.5f, cornerRadius = -4f, paddingH = 120f, paddingV = -1f),
+                letterSpacingEm = -0.5f,
+                lineSpacingMultiplier = 9f,
+                curveAmount = 4f,
+            ),
+        ).textOverlays.single()
+        assertEquals(1f, updatedText.strokeOpacity)
+        assertEquals(0f, updatedText.shadow.opacity)
+        assertEquals(0f, updatedText.shadow.blurRadius)
+        assertEquals(0f, updatedText.shadow.distance)
+        assertEquals(160f, updatedText.shadow.angleDegrees, 0.001f)
+        assertEquals(1f, updatedText.glow.intensity)
+        assertEquals(50f, updatedText.glow.radius)
+        assertEquals(0f, updatedText.background.opacity)
+        assertEquals(0f, updatedText.background.cornerRadius)
+        assertEquals(60f, updatedText.background.paddingH)
+        assertEquals(0f, updatedText.background.paddingV)
+        assertEquals(-0.05f, updatedText.letterSpacingEm)
+        assertEquals(2.2f, updatedText.lineSpacingMultiplier)
+        assertEquals(1f, updatedText.curveAmount)
+
+        // Verify updateLyricStyle clamps shadow, glow, strokeWidthPx, letterSpacingEm
+        val updatedLyric = TimelineOperations.updateLyricStyle(
+            project = base,
+            style = LyricStyleConfig(
+                shadow = TextShadowConfig(enabled = true, opacity = 2f, blurRadius = 80f, distance = 50f, angleDegrees = 200f),
+                glow = TextGlowConfig(enabled = true, intensity = 5f, radius = 0f),
+                strokeWidthPx = 40f,
+                letterSpacingEm = 0.9f,
+            ),
+        ).lyricStyle
+        assertEquals(1f, updatedLyric.shadow.opacity)
+        assertEquals(40f, updatedLyric.shadow.blurRadius)
+        assertEquals(30f, updatedLyric.shadow.distance)
+        assertEquals(-160f, updatedLyric.shadow.angleDegrees, 0.001f)
+        assertEquals(1f, updatedLyric.glow.intensity)
+        assertEquals(2f, updatedLyric.glow.radius)
+        assertEquals(24f, updatedLyric.strokeWidthPx)
+        assertEquals(0.40f, updatedLyric.letterSpacingEm)
+    }
 }
