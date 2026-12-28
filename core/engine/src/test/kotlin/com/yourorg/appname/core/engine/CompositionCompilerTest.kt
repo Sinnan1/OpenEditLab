@@ -258,6 +258,21 @@ class CompositionCompilerTest {
             overlayBitmapCache = cache,
         )
         assertTrue(withLyricsOnly!!.effects.videoEffects.any { it is OverlayEffect })
+
+        // Preview mode (live providers supplied) ALWAYS attaches OverlayEffect even when empty
+        val previewEmpty = compiler.compile(
+            project(listOf(clip("v1", hasAudio = true))),
+            overlayBitmapCache = cache,
+            liveLyricCuesProvider = { emptyList() },
+        )
+        assertTrue(previewEmpty!!.effects.videoEffects.any { it is OverlayEffect })
+
+        // Export mode (no live providers) SKIPS OverlayEffect when overlays/text/lyrics are empty
+        val exportEmpty = compiler.compile(
+            project(listOf(clip("v1", hasAudio = true))),
+            overlayBitmapCache = cache,
+        )
+        assertTrue(exportEmpty!!.effects.videoEffects.none { it is OverlayEffect })
     }
 
     @Test

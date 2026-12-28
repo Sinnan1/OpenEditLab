@@ -166,8 +166,15 @@ class CompositionCompiler {
         val hasImageOverlays = project.imageOverlays.isNotEmpty()
         val hasTextOverlays = project.textOverlays.isNotEmpty()
         val hasLyrics = project.lyricCues.isNotEmpty()
-        val shouldAttachOverlayEffect =
-            (hasImageOverlays && overlayBitmapCache != null) || hasTextOverlays || hasLyrics
+        val hasLiveOverlayProviders = liveImageOverlaysProvider != null ||
+            liveTextOverlaysProvider != null ||
+            liveLyricCuesProvider != null ||
+            liveLyricStyleProvider != null
+        // Always attach OverlayEffect in preview (when live providers + cache are supplied)
+        // so adding the first image overlay, text overlay, or auto-lyric never rebuilds the player.
+        // Keep conditional attachment on export so empty projects skip the pass during MP4 encode.
+        val shouldAttachOverlayEffect = overlayBitmapCache != null &&
+            (hasLiveOverlayProviders || hasImageOverlays || hasTextOverlays || hasLyrics)
 
         val compositionVideoEffects = buildList<Effect> {
             if (shouldAttachOverlayEffect && overlayBitmapCache != null) {

@@ -5,6 +5,15 @@ import com.yourorg.appname.core.engine.MediaMetadataReader
 import com.yourorg.appname.core.engine.ProjectRepository
 import com.yourorg.appname.core.engine.ProjectSummary
 import com.yourorg.appname.core.engine.VideoClipMetadata
+import com.yourorg.appname.core.lyrics.AudioTranscriptionSource
+import com.yourorg.appname.core.lyrics.OfflineLyricsGenerator
+import com.yourorg.appname.core.lyrics.RawWhisperSegment
+import com.yourorg.appname.core.lyrics.TimelineAudioExtractor
+import com.yourorg.appname.core.lyrics.TranscriptionThreadMode
+import com.yourorg.appname.core.lyrics.WhisperCallback
+import com.yourorg.appname.core.lyrics.WhisperModelManager
+import com.yourorg.appname.core.lyrics.WhisperNativeBridge
+import com.yourorg.appname.core.lyrics.WhisperPreferences
 import com.yourorg.appname.core.model.AdjustmentParams
 import com.yourorg.appname.core.model.AspectRatio
 import com.yourorg.appname.core.model.LyricCue
@@ -752,6 +761,101 @@ class EditorViewModelTest {
         advanceUntilIdle()
         assertEquals(2, viewModel.uiState.value.project!!.videoClips.size)
         assertEquals(5_000_000L, viewModel.uiState.value.project!!.textOverlays.single().startUs)
+    }
+
+    @Test
+    fun autoSeekHelperLogicAndAtomicLyricCommit() = runTest {
+        val repo = createSeededRepo(emptyProject())
+        val metadataReader = FakeMediaMetadataReader(
+            map = mapOf("file:///v1.mp4" to VideoClipMetadata(6_000_000L, 1080, 1920, 0, true)),
+        )
+        val tempModel = java.io.File.createTempFile("fake_model", ".bin").apply {
+            writeBytes(ByteArray(16))
+            deleteOnExit()
+        }
+        val fakeBridge = object : WhisperNativeBridge {
+            override val loadedVariant: String = "fake"
+            override fun initContext(modelPath: String, useFlashAttn: Boolean, dtwPreset: Int): Long = 1L
+            override fun transcribe(
+                contextPtr: Long,
+                samples: FloatArray,
+                language: String,
+                numThreads: Int,
+                musicMode: Boolean,
+                callback: WhisperCallback,
+            ): Array<RawWhisperSegment> = arrayOf(
+                RawWhisperSegment(
+                    startUs = 1_800_000L,
+                    endUs = 3_200_000L,
+                    text = "Hello sky",
+                    tokens = emptyList(),
+                ),
+            )
+            override fun cancel() = Unit
+            override fun resetCancel() = Unit
+            override fun freeContext(contextPtr: Long) = Unit
+        }
+        val prefs = object : WhisperPreferences {
+            override var activeModelFileName: String? = tempModel.name
+            override var threadMode: TranscriptionThreadMode = TranscriptionThreadMode.AUTO
+            override var skipSilenceGaps: Boolean = false
+            override var useAccurateDtw: Boolean = false
+        }
+        val mockCtx = android.content.ContextWrapper(null)
+        val fakeExtractor = object : TimelineAudioExtractor(mockCtx, testDispatcher) {
+            override suspend fun extractTimelineAudioResult(
+                project: Project,
+                source: AudioTranscriptionSource,
+                onProgress: (Float) -> Unit,
+            ): com.yourorg.appname.core.lyrics.ExtractedAudioResult =
+                com.yourorg.appname.core.lyrics.ExtractedAudioResult(
+                    samples = FloatArray(16_000) { 0.5f },
+                    peakAmplitude = 0.5f,
+                    videoTrackSamples = 16_000,
+                    audioTrackSamples = 0,
+                )
+        }
+        val generator = OfflineLyricsGenerator(
+            context = mockCtx,
+            preferences = prefs,
+            modelManager = WhisperModelManager(mockCtx, prefs),
+            audioExtractor = fakeExtractor,
+            inferenceDispatcher = testDispatcher,
+            nativeBridge = fakeBridge,
+            activeModelProvider = { tempModel },
+        )
+
+        val viewModel = EditorViewModel(
+            projectId = "proj-1",
+            projectRepository = repo,
+            metadataReader = metadataReader,
+            lyricsGenerator = generator,
+            clockEpochMs = { 17_000L },
+        )
+        advanceUntilIdle()
+        viewModel.onImportVideoUris(listOf("file:///v1.mp4"))
+        advanceUntilIdle()
+
+        // Case 1: paused at 00:00 (outside 1.8s..3.2s) -> auto-seeks to 1.8s and commits atomically
+        viewModel.onGenerateAutoLyrics(currentPlayheadUs = 0L, isPlaying = false)
+        advanceUntilIdle()
+        val state1 = viewModel.uiState.value
+        assertEquals(LyricGenerationState.Idle, state1.lyricGenerationState)
+        assertTrue(state1.streamingLyricCues.isEmpty())
+        assertEquals(1, state1.project!!.lyricCues.size)
+        assertEquals(1_800_000L, state1.pendingSeekUs)
+        viewModel.onConsumePendingSeek()
+        assertNull(viewModel.uiState.value.pendingSeekUs)
+
+        // Case 2: paused already inside cue (2.2s) -> does NOT auto-seek
+        viewModel.onGenerateAutoLyrics(currentPlayheadUs = 2_200_000L, isPlaying = false)
+        advanceUntilIdle()
+        assertNull(viewModel.uiState.value.pendingSeekUs)
+
+        // Case 3: actively playing -> does NOT auto-seek
+        viewModel.onGenerateAutoLyrics(currentPlayheadUs = 0L, isPlaying = true)
+        advanceUntilIdle()
+        assertNull(viewModel.uiState.value.pendingSeekUs)
     }
 
     private class FakeMediaMetadataReader(

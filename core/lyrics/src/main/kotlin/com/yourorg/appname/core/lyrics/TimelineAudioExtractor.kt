@@ -22,7 +22,7 @@ import kotlin.coroutines.coroutineContext
  * Decodes and mixes the edited timeline audio (main video clips + layered [Project.audioClips])
  * directly into a 16kHz mono float buffer strictly bounded to [Project.totalDurationUs].
  */
-class TimelineAudioExtractor(
+open class TimelineAudioExtractor(
     private val context: Context,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
@@ -32,7 +32,7 @@ class TimelineAudioExtractor(
         onProgress: (Float) -> Unit = {},
     ): FloatArray = extractTimelineAudioResult(project, source, onProgress).samples
 
-    suspend fun extractTimelineAudioResult(
+    open suspend fun extractTimelineAudioResult(
         project: Project,
         source: AudioTranscriptionSource = AudioTranscriptionSource.TIMELINE_MIX,
         onProgress: (Float) -> Unit = {},

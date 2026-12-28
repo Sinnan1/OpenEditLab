@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -211,8 +212,9 @@ fun LyricsDrawer(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .weight(1f)
+                    .padding(vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -235,20 +237,51 @@ fun LyricsDrawer(
                         .fillMaxWidth()
                         .height(6.dp),
                 )
-                if (streamingCues.isNotEmpty()) {
-                    Text(
-                        text = streamingCues.last().text,
-                        color = LyricsTextMuted,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
                 OutlinedButton(
                     onClick = onCancel,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text("Cancel", color = LyricsTextPrimary)
+                }
+                if (streamingCues.isNotEmpty()) {
+                    val streamListState = rememberLazyListState()
+                    LaunchedEffect(streamingCues.size) {
+                        streamListState.animateScrollToItem((streamingCues.size - 1).coerceAtLeast(0))
+                    }
+                    LazyColumn(
+                        state = streamListState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        items(streamingCues, key = { it.id }) { cue ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(LyricsSurface)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = formatLyricTimestamp(cue.startUs),
+                                    color = LyricsAccent,
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier.width(38.dp),
+                                )
+                                Text(
+                                    text = cue.text,
+                                    color = LyricsTextPrimary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
                 }
             }
             return@Column

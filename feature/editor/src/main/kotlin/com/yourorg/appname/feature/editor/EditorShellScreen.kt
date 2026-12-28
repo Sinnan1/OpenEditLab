@@ -132,6 +132,9 @@ import com.yourorg.appname.core.overlays.OverlayBitmapCache
 import com.yourorg.appname.core.shaders.LiveAdjustmentHolder
 import com.yourorg.appname.core.shaders.LiveEffectHolder
 import com.yourorg.appname.core.shaders.LiveVideoTransformHolder
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
@@ -469,13 +472,17 @@ fun EditorShellScreen(
         viewModel.flushSave()
         closeAllDrawers()
         showExportSheet = true
-        exportManager.startExport(
-            project = currentProject,
-            preset = uiState.exportPreset,
-            compiler = compositionCompiler,
-            overlayBitmapCache = resolvedOverlayCache,
-            fontRegistry = resolvedFontRegistry,
-        )
+        coroutineScope.launch {
+            // Free Whisper's cached native RAM (~60–190 MB) before Media3 hardware encoding.
+            lyricsGenerator?.releaseCachedModel()
+            exportManager.startExport(
+                project = currentProject,
+                preset = uiState.exportPreset,
+                compiler = compositionCompiler,
+                overlayBitmapCache = resolvedOverlayCache,
+                fontRegistry = resolvedFontRegistry,
+            )
+        }
     }
 
     val project = uiState.project
@@ -554,25 +561,15 @@ fun EditorShellScreen(
         liveEffectHolders.keys.retainAll(validEffectKeys)
     }
 
-    // Recompile Media3 Composition only when CompositionBuildKey actually changes.
-    // Guarded by lastAppliedBuildKey so transient UI state, selection, playback start,
-    // slider drags, and live overlay gestures never trigger a player reset.
-    val hasStreamingLyrics = uiState.streamingLyricCues.isNotEmpty()
+    // Recompile Media3 Composition only when structural video/audio/ratio changes.
+    // In preview, OverlayEffect is always attached with live providers, so adding/editing
+    // overlays, text, lyrics, streaming cues, sliders, or video transforms never rebuilds the player.
     val compositionBuildKey = remember(
         project?.aspectRatio,
         project?.videoClips,
         project?.audioClips,
-        project?.imageOverlays,
-        project?.textOverlays?.isNotEmpty(),
-        project?.lyricCues?.isNotEmpty(),
-        hasStreamingLyrics,
     ) {
-        project?.let { p ->
-            CompositionBuildKey.fromProject(
-                project = p,
-                hasStreamingLyrics = hasStreamingLyrics,
-            )
-        }
+        project?.let { p -> CompositionBuildKey.fromProject(p) }
     }
     var lastAppliedBuildKey by remember(previewController) {
         mutableStateOf<CompositionBuildKey?>(null)
@@ -651,11 +648,27 @@ fun EditorShellScreen(
         }
     }
 
-    DisposableEffect(previewController, thumbnailExtractor, exportManager) {
+    // Consume one-shot auto-seek after Auto-Lyrics completes (when playhead was outside all cues)
+    LaunchedEffect(uiState.pendingSeekUs) {
+        val targetUs = uiState.pendingSeekUs ?: return@LaunchedEffect
+        val livePos = previewController.currentPositionUs.value
+        previewController.seekToUs(targetUs)
+        if (abs(livePos - targetUs) < 50_000L) {
+            previewController.refreshCurrentFrame()
+        }
+        viewModel.onConsumePendingSeek()
+    }
+
+    DisposableEffect(previewController, thumbnailExtractor, exportManager, lyricsGenerator) {
         onDispose {
             previewController.release()
             thumbnailExtractor.release()
             exportManager.release()
+            if (lyricsGenerator != null) {
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    lyricsGenerator.releaseCachedModel()
+                }
+            }
         }
     }
 
@@ -913,7 +926,12 @@ fun EditorShellScreen(
                         onImportLocalModel = {
                             pickModelLauncher.launch(arrayOf("application/octet-stream", "*/*"))
                         },
-                        onGenerateLyrics = viewModel::onGenerateAutoLyrics,
+                        onGenerateLyrics = {
+                            viewModel.onGenerateAutoLyrics(
+                                currentPlayheadUs = displayedPositionUs,
+                                isPlaying = isPlaying,
+                            )
+                        },
                         onCancel = viewModel::onCancelAutoLyrics,
                         onSeekToCue = { startUs -> previewController.seekToUs(startUs) },
                         onEditCue = viewModel::onUpdateLyricCue,
@@ -1251,13 +1269,16 @@ fun EditorShellScreen(
             totalDurationUs = totalDurationUs,
             onStartExport = {
                 val currentProject = uiState.project ?: return@ExportSheet
-                exportManager.startExport(
-                    project = currentProject,
-                    preset = uiState.exportPreset,
-                    compiler = compositionCompiler,
-                    overlayBitmapCache = resolvedOverlayCache,
-                    fontRegistry = resolvedFontRegistry,
-                )
+                coroutineScope.launch {
+                    lyricsGenerator?.releaseCachedModel()
+                    exportManager.startExport(
+                        project = currentProject,
+                        preset = uiState.exportPreset,
+                        compiler = compositionCompiler,
+                        overlayBitmapCache = resolvedOverlayCache,
+                        fontRegistry = resolvedFontRegistry,
+                    )
+                }
             },
             onCancelExport = exportManager::cancel,
             onDismiss = {

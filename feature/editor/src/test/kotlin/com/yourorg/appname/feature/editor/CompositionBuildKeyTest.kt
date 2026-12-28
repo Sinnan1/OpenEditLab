@@ -5,6 +5,7 @@ import com.yourorg.appname.core.model.AspectRatio
 import com.yourorg.appname.core.model.AudioClip
 import com.yourorg.appname.core.model.EffectNode
 import com.yourorg.appname.core.model.ImageOverlay
+import com.yourorg.appname.core.model.LyricCue
 import com.yourorg.appname.core.model.LyricStyleConfig
 import com.yourorg.appname.core.model.LyricStylePreset
 import com.yourorg.appname.core.model.Project
@@ -140,15 +141,19 @@ class CompositionBuildKeyTest {
                 base.copy(audioClips = listOf(base.audioClips.single().copy(volume = 0.3f))),
             ),
         )
-        assertNotEquals(
+
+        // Adding/removing overlays, text, or lyrics must NOT change CompositionBuildKey in preview
+        assertEquals(baseKey, CompositionBuildKey.fromProject(base.copy(imageOverlays = emptyList())))
+        assertEquals(baseKey, CompositionBuildKey.fromProject(base.copy(textOverlays = emptyList())))
+        assertEquals(
             baseKey,
             CompositionBuildKey.fromProject(
-                base.copy(imageOverlays = listOf(base.imageOverlays.single().copy(zIndex = 2))),
+                base.copy(
+                    lyricCues = listOf(
+                        LyricCue(id = "l1", text = "First lyric", startUs = 1_000_000L, endUs = 2_500_000L),
+                    ),
+                ),
             ),
-        )
-        assertNotEquals(
-            baseKey,
-            CompositionBuildKey.fromProject(base.copy(textOverlays = emptyList())),
         )
     }
 }

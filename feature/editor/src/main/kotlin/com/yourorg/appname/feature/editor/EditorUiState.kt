@@ -50,6 +50,7 @@ data class EditorUiState(
     val isTrackLinkEnabled: Boolean = false,
     val useDtwTiming: Boolean = false,
     val streamingLyricCues: List<LyricCue> = emptyList(),
+    val pendingSeekUs: Long? = null,
     val availableFonts: List<FontSpec> = FontRegistry.builtInFonts(),
     val errorMessage: String? = null,
     val snackbarMessage: String? = null,

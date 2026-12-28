@@ -895,7 +895,10 @@ class EditorViewModel(
         }
     }
 
-    fun onGenerateAutoLyrics() {
+    fun onGenerateAutoLyrics(
+        currentPlayheadUs: Long = 0L,
+        isPlaying: Boolean = false,
+    ) {
         val generator = lyricsGenerator ?: return
         val currentProject = _uiState.value.project ?: return
         if (currentProject.videoClips.isEmpty()) {
@@ -913,6 +916,7 @@ class EditorViewModel(
                 it.copy(
                     lyricGenerationState = LyricGenerationState.ExtractingAudio(0f),
                     streamingLyricCues = emptyList(),
+                    pendingSeekUs = null,
                 )
             }
             try {
@@ -939,21 +943,57 @@ class EditorViewModel(
                         _uiState.update { it.copy(streamingLyricCues = partial) }
                     },
                 )
-                if (result.cues.isNotEmpty()) {
-                    onSetLyricCues(result.cues)
-                }
                 val message = when {
                     result.cues.isNotEmpty() -> "Generated ${result.cues.size} lyric line(s)"
                     result.hadRawNonSpeechOutput ->
                         "Only instrumental music detected in this range — try sliding Song Part to where vocals begin."
                     else -> "No speech detected in timeline audio"
                 }
-                _uiState.update {
-                    it.copy(
-                        lyricGenerationState = LyricGenerationState.Idle,
-                        streamingLyricCues = emptyList(),
-                        snackbarMessage = message,
-                    )
+
+                // Single atomic state update: commit lyricCues, clear streamingLyricCues,
+                // transition to Idle, and schedule one-shot auto-seek if playhead is outside all cues.
+                val shouldSeekToFirstCue = result.cues.isNotEmpty() &&
+                    !isPlaying &&
+                    result.cues.none { currentPlayheadUs in it.startUs until it.endUs }
+                val autoSeekTargetUs = if (shouldSeekToFirstCue) result.cues.first().startUs else null
+
+                if (result.cues.isNotEmpty()) {
+                    val latest = _uiState.value.project ?: currentProject
+                    val updatedProject = TimelineOperations.setLyricCues(latest, result.cues)
+                    if (updatedProject != latest) {
+                        val timestamped = updatedProject.copy(updatedAtEpochMs = clockEpochMs())
+                        undoRedoStack.push(timestamped)
+                        _uiState.update {
+                            it.copy(
+                                project = timestamped,
+                                canUndo = undoRedoStack.canUndo,
+                                canRedo = undoRedoStack.canRedo,
+                                lyricGenerationState = LyricGenerationState.Idle,
+                                streamingLyricCues = emptyList(),
+                                pendingSeekUs = autoSeekTargetUs,
+                                snackbarMessage = message,
+                            )
+                        }
+                        scheduleAutoSave()
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                lyricGenerationState = LyricGenerationState.Idle,
+                                streamingLyricCues = emptyList(),
+                                pendingSeekUs = autoSeekTargetUs,
+                                snackbarMessage = message,
+                            )
+                        }
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            lyricGenerationState = LyricGenerationState.Idle,
+                            streamingLyricCues = emptyList(),
+                            pendingSeekUs = null,
+                            snackbarMessage = message,
+                        )
+                    }
                 }
             } catch (_: CancellationException) {
                 _uiState.update {
@@ -973,6 +1013,10 @@ class EditorViewModel(
                 }
             }
         }
+    }
+
+    fun onConsumePendingSeek() {
+        _uiState.update { it.copy(pendingSeekUs = null) }
     }
 
     fun onCancelAutoLyrics() {

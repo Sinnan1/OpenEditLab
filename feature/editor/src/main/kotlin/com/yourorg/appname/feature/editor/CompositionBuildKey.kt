@@ -7,23 +7,19 @@ import com.yourorg.appname.core.model.Project
  * Pure structural key identifying the subset of [Project] state that requires
  * recompiling and replacing the Media3 [androidx.media3.transformer.Composition].
  *
- * Transient UI state (`isPlaying`, `selection`, drawer open/close, live drag state),
- * color adjustment sliders, effect intensities, text content/font/style, lyric edits,
- * and overlay transforms are intentionally excluded so they update live without
- * triggering a player reset.
+ * In preview, `OverlayEffect(TimelineBitmapOverlay)` is always attached and reads
+ * `imageOverlays`, `textOverlays`, `lyricCues`, and `lyricStyle` through live providers.
+ * Therefore overlays, text, lyrics, streaming cues, color/effect sliders, video transforms,
+ * selection, playback state, and timestamps are intentionally excluded so none of them
+ * ever trigger a player rebuild.
  */
 data class CompositionBuildKey(
     val aspectRatio: AspectRatio,
     val clipKeys: List<ClipBuildKey>,
     val audioKeys: List<AudioBuildKey>,
-    val overlayKeys: List<OverlayBuildKey>,
-    val hasTextOrLyrics: Boolean,
 ) {
     companion object {
-        fun fromProject(
-            project: Project,
-            hasStreamingLyrics: Boolean = false,
-        ): CompositionBuildKey = CompositionBuildKey(
+        fun fromProject(project: Project): CompositionBuildKey = CompositionBuildKey(
             aspectRatio = project.aspectRatio,
             clipKeys = project.videoClips.map { clip ->
                 ClipBuildKey(
@@ -46,18 +42,6 @@ data class CompositionBuildKey(
                     volume = audio.volume,
                 )
             },
-            overlayKeys = project.imageOverlays.map { overlay ->
-                OverlayBuildKey(
-                    id = overlay.id,
-                    sourceUri = overlay.sourceUri,
-                    startUs = overlay.startUs,
-                    endUs = overlay.endUs,
-                    zIndex = overlay.zIndex,
-                )
-            },
-            hasTextOrLyrics = project.textOverlays.isNotEmpty() ||
-                project.lyricCues.isNotEmpty() ||
-                hasStreamingLyrics,
         )
     }
 }
@@ -79,12 +63,4 @@ data class AudioBuildKey(
     val trimStartUs: Long,
     val trimEndUs: Long,
     val volume: Float,
-)
-
-data class OverlayBuildKey(
-    val id: String,
-    val sourceUri: String,
-    val startUs: Long,
-    val endUs: Long,
-    val zIndex: Int,
 )
