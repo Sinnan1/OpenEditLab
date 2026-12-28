@@ -5,9 +5,17 @@ plugins {
 android {
     namespace = "com.yourorg.appname.core.overlays"
     compileSdk = 37
+    ndkVersion = "27.1.12297006"
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
 
     defaultConfig {
         minSdk = 26
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     compileOptions {

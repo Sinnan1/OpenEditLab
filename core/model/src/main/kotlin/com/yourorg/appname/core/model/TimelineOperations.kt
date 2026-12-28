@@ -551,7 +551,12 @@ object TimelineOperations {
     ): Project {
         val nextZ = (project.imageOverlays.maxOfOrNull { it.zIndex } ?: -1) + 1
         val safeStart = overlay.startUs.coerceAtLeast(0L)
-        val safeEnd = overlay.endUs.coerceAtLeast(safeStart + MIN_CLIP_DURATION_US)
+        val safeEnd = if (overlay.video == null) overlay.endUs.coerceAtLeast(safeStart + MIN_CLIP_DURATION_US)
+        else {
+            val remaining = overlay.video.durationUs - overlay.video.trimStartUs
+            if (remaining <= 0 || safeStart >= project.totalDurationUs) return project
+            minOf(overlay.endUs.coerceAtLeast(safeStart + 1), safeStart + remaining, project.totalDurationUs)
+        }
         val normalized = overlay.copy(
             startUs = safeStart,
             endUs = safeEnd,
@@ -573,7 +578,8 @@ object TimelineOperations {
         if (index == -1) return project
         val overlay = project.imageOverlays[index]
         val durationUs = overlay.durationUs
-        val clampedStart = newStartUs.coerceAtLeast(0L)
+        val clampedStart = if (overlay.video == null) newStartUs.coerceAtLeast(0L)
+        else newStartUs.coerceIn(0L, (project.totalDurationUs - durationUs).coerceAtLeast(0L))
         val updated = overlay.copy(startUs = clampedStart, endUs = clampedStart + durationUs)
         if (updated == overlay) return project
         return project.replaceImageOverlayAt(index, updated)
@@ -588,6 +594,10 @@ object TimelineOperations {
         val index = project.imageOverlays.indexOfFirst { it.id == overlayId }
         if (index == -1) return project
         val overlay = project.imageOverlays[index]
+        if (overlay.video != null) {
+            val updated = trimVideoLayer(overlay, newStartUs, newEndUs, project.totalDurationUs)
+            return if (updated == overlay) project else project.replaceImageOverlayAt(index, updated)
+        }
         val movedStart = newStartUs != overlay.startUs
         val movedEnd = newEndUs != overlay.endUs
         val clampedStart: Long
@@ -603,6 +613,19 @@ object TimelineOperations {
         if (updated == overlay) return project
         return project.replaceImageOverlayAt(index, updated)
     }
+    /** Moving preserves source time. Trimming the left handle changes the source in-point. */
+    fun trimVideoLayer(layer: ImageOverlay, startUs: Long, endUs: Long, timelineUs: Long): ImageOverlay {
+        val video = layer.video ?: return layer
+        val origin = layer.startUs - video.trimStartUs
+        val limit = minOf(timelineUs, origin + video.durationUs)
+        val earliest = maxOf(0L, origin)
+        if (limit <= earliest) return layer
+        val minimum = minOf(MIN_CLIP_DURATION_US, limit - earliest)
+        val end = endUs.coerceIn(earliest + minimum, limit)
+        val start = startUs.coerceIn(earliest, end - minimum)
+        return layer.copy(startUs = start, endUs = end, video = video.copy(trimStartUs = start - origin))
+    }
+
 
     fun updateImageOverlayTransform(
         project: Project,

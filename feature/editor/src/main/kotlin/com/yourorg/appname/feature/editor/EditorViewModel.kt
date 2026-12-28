@@ -19,6 +19,7 @@ import com.yourorg.appname.core.model.AspectRatio
 import com.yourorg.appname.core.model.AudioClip
 import com.yourorg.appname.core.model.EffectNode
 import com.yourorg.appname.core.model.ImageOverlay
+import com.yourorg.appname.core.model.OverlayVideo
 import com.yourorg.appname.core.model.LyricCue
 import com.yourorg.appname.core.model.LyricDisplayMode
 import com.yourorg.appname.core.model.LyricStyleConfig
@@ -531,6 +532,44 @@ class EditorViewModel(
     }
 
     // ---- Image overlay layer operations ----
+
+    fun onImportVideoOverlayUri(uri: String, displayName: String, insertPositionUs: Long) {
+        viewModelScope.launch {
+            val info = metadataReader.readVideoMetadata(uri)
+            if (info == null || info.durationUs <= 0 || info.width <= 0 || info.height <= 0) {
+                showSnackbar("Could not read this video overlay")
+                return@launch
+            }
+            val project = _uiState.value.project ?: return@launch
+            if (project.totalDurationUs <= 0) {
+                showSnackbar("Add the main video first")
+                return@launch
+            }
+            val start = insertPositionUs.coerceAtLeast(0L).takeIf {
+                project.totalDurationUs - it >= minOf(TimelineOperations.MIN_CLIP_DURATION_US, info.durationUs)
+            } ?: 0L
+            val rotated = info.rotationDegrees % 180 != 0
+            val video = OverlayVideo(
+                durationUs = info.durationUs,
+                width = if (rotated) info.height else info.width,
+                height = if (rotated) info.width else info.height,
+            )
+            val ratio = project.aspectRatio
+            val canvasAspect = ratio.widthRatio.toFloat() / ratio.heightRatio
+            val scale = minOf(0.38f, 0.42f * video.width / video.height / canvasAspect)
+            val layer = project.imageOverlays.count { it.startUs <= start && start < it.endUs }
+            val overlay = ImageOverlay(
+                id = idGenerator(), sourceUri = uri, displayName = displayName.ifBlank { "Video" },
+                startUs = start, endUs = minOf(project.totalDurationUs, start + info.durationUs),
+                xNorm = if (layer % 2 == 0) 0.75f else 0.25f,
+                yNorm = if (layer % 4 < 2) 0.27f else 0.73f,
+                scale = scale, video = video,
+            )
+            applyEdit(TimelineOperations.addImageOverlay(project, overlay),
+                TimelineSelection.ImageOverlaySelection(overlay.id))
+            showSnackbar("Video overlay added · muted")
+        }
+    }
 
     fun onImportImageOverlayUri(
         uriString: String,

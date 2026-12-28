@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(pipframes LANGUAGES C)
+add_library(pipframes SHARED pipframes.c)
+target_compile_options(pipframes PRIVATE -O3)
+target_link_libraries(pipframes PRIVATE jnigraphics)

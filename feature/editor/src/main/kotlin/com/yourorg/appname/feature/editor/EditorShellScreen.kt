@@ -58,6 +58,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -346,13 +348,19 @@ fun EditorShellScreen(
         if (uri == null) return@rememberLauncherForActivityResult
         coroutineScope.launch {
             val overlayId = UUID.randomUUID().toString()
+            val isVideo = context.contentResolver.getType(uri)?.startsWith("video/") == true
             val imported = MediaUriHelper.importImageOverlayUri(
                 context = context,
                 projectId = projectId,
                 overlayId = overlayId,
                 sourceUri = uri,
+                isVideo = isVideo,
             )
             if (imported != null) {
+                if (isVideo) {
+                    viewModel.onImportVideoOverlayUri(imported.first.toString(), imported.second, displayedPositionUs)
+                    return@launch
+                }
                 val decoded = resolvedOverlayCache.preload(imported.first.toString())
                 if (decoded == null) {
                     viewModel.showSnackbar("Could not decode selected image overlay")
@@ -364,7 +372,7 @@ fun EditorShellScreen(
                     insertPositionUs = displayedPositionUs,
                 )
             } else {
-                viewModel.showSnackbar("Could not import selected image overlay")
+                viewModel.showSnackbar("Could not import selected overlay")
             }
         }
     }
@@ -405,7 +413,7 @@ fun EditorShellScreen(
 
     fun launchImageOverlayPicker() {
         pickImageOverlayLauncher.launch(
-            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
         )
     }
 
@@ -576,7 +584,7 @@ fun EditorShellScreen(
     // Preload any existing image overlays on project load/change
     LaunchedEffect(project?.imageOverlays) {
         project?.imageOverlays?.forEach { overlay ->
-            resolvedOverlayCache.preload(overlay.sourceUri)
+            if (overlay.video == null) resolvedOverlayCache.preload(overlay.sourceUri)
         }
     }
 
@@ -792,6 +800,10 @@ fun EditorShellScreen(
                 initialValue = 1f,
                 key1 = activeOverlayForTransform?.sourceUri,
             ) {
+                activeOverlayForTransform?.video?.let {
+                    value = it.width.toFloat() / it.height.coerceAtLeast(1)
+                    return@produceState
+                }
                 val uri = activeOverlayForTransform?.sourceUri ?: return@produceState
                 val bmp = resolvedOverlayCache.preload(uri)
                 if (bmp != null && bmp.height > 0) {
@@ -1282,6 +1294,11 @@ fun EditorShellScreen(
                         onAudioMenuClick = { viewModel.onSetBottomToolbarMode(BottomToolbarMode.AUDIO_MENU) },
                         onSoundsDeviceClick = ::launchAudioPicker,
                         onOverlayClick = ::launchImageOverlayPicker,
+                        overlayIndex = overlayIndex,
+                        overlayCount = overlayCount,
+                        onLayerStep = { forward ->
+                            selectedImageOverlay?.let { viewModel.onReorderImageOverlay(it.id, forward) }
+                        },
                         onAdjustClick = ::openAdjustDrawer,
                         onEffectsClick = ::openEffectsDrawer,
                         onTextMenuClick = { viewModel.onSetBottomToolbarMode(BottomToolbarMode.TEXT_MENU) },
@@ -1930,6 +1947,9 @@ private fun EditorToolDock(
     onAudioMenuClick: () -> Unit,
     onSoundsDeviceClick: () -> Unit,
     onOverlayClick: () -> Unit,
+    overlayIndex: Int,
+    overlayCount: Int,
+    onLayerStep: (Boolean) -> Unit,
     onAdjustClick: () -> Unit,
     onEffectsClick: () -> Unit,
     onTextMenuClick: () -> Unit,
@@ -2045,6 +2065,13 @@ private fun EditorToolDock(
                     tint = EditorDanger,
                     onClick = onDeleteClick,
                 )
+                DockToolItem(Icons.Rounded.Add, "Add layer", onOverlayClick)
+                if (overlayCount > 1) {
+                    DockToolItem(Icons.Rounded.ArrowUpward, "Forward", { onLayerStep(true) },
+                        enabled = overlayIndex in 0 until (overlayCount - 1))
+                    DockToolItem(Icons.Rounded.ArrowDownward, "Backward", { onLayerStep(false) },
+                        enabled = overlayIndex > 0)
+                }
             }
 
             is TimelineSelection.TextOverlaySelection -> {
@@ -2139,6 +2166,7 @@ private fun DockToolItem(
     label: String,
     onClick: () -> Unit,
     tint: Color = EditorTextPrimary,
+    enabled: Boolean = true,
 ) {
     val haptic = LocalHapticFeedback.current
     Column(
@@ -2146,7 +2174,7 @@ private fun DockToolItem(
             .width(64.dp)
             .fillMaxHeight()
             .clip(RoundedCornerShape(10.dp))
-            .clickable(role = Role.Button) {
+            .clickable(enabled = enabled, role = Role.Button) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
@@ -2157,13 +2185,13 @@ private fun DockToolItem(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = tint,
+            tint = if (enabled) tint else EditorTextDisabled,
             modifier = Modifier.size(22.dp),
         )
         Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = label,
-            color = if (tint == EditorTextPrimary) EditorTextMuted else tint,
+            color = if (!enabled) EditorTextDisabled else if (tint == EditorTextPrimary) EditorTextMuted else tint,
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 1,

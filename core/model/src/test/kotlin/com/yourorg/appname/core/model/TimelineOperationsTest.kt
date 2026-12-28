@@ -8,6 +8,29 @@ import org.junit.Test
 
 class TimelineOperationsTest {
 
+    @Test
+    fun videoLayersHaveIndependentSourceClocksAcrossTrimMoveAndSave() {
+        val video = ImageOverlay("one", "file:///a.mp4", startUs = 1_000_000, endUs = 5_000_000,
+            video = OverlayVideo(4_000_000, 640, 360))
+        val first = TimelineOperations.addImageOverlay(baseProject(listOf(clip("main", 8_000_000))), video)
+        val both = TimelineOperations.addImageOverlay(first, video.copy(id = "two"))
+        val trimmed = TimelineOperations.trimImageOverlay(both, "one", 2_000_000, 5_000_000)
+        val moved = TimelineOperations.moveImageOverlay(trimmed, "one", 3_000_000)
+        val saved = ProjectJson.encodeToString(Project.serializer(), moved)
+        val loaded = ProjectJson.decodeFromString(Project.serializer(), saved)
+        val (a, b) = loaded.imageOverlays
+        assertEquals(1_500_000L, a.videoTimeUs(3_500_000))
+        assertEquals(2_500_000L, b.videoTimeUs(3_500_000))
+        assertNull(a.videoTimeUs(2_999_999))
+        assertNull(a.videoTimeUs(6_000_000))
+        val extended = TimelineOperations.trimImageOverlay(loaded, "one", 0, 6_000_000)
+        assertEquals(2_000_000L, extended.imageOverlays.first().startUs)
+        assertEquals(0L, extended.imageOverlays.first().videoTimeUs(2_000_000))
+        val longer = TimelineOperations.trimImageOverlay(loaded, "one", 3_000_000, 8_000_000)
+        assertEquals(6_000_000L, longer.imageOverlays.first().endUs)
+        assertEquals(8_000_000L, longer.totalDurationUs)
+    }
+
     private fun baseProject(clips: List<VideoClip> = emptyList()): Project = Project(
         id = "p1",
         name = "Test",

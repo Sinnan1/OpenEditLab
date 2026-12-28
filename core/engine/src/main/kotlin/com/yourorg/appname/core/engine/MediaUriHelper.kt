@@ -63,14 +63,15 @@ object MediaUriHelper {
         projectId: String,
         overlayId: String,
         sourceUri: Uri,
+        isVideo: Boolean = false,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     ): Pair<Uri, String>? = withContext(ioDispatcher) {
         val displayName = resolveDisplayName(context, sourceUri) ?: "Overlay"
         val imported = persistOrCopyUri(
             context = context,
             projectId = projectId,
-            fileBaseName = "img_$overlayId",
-            fallbackExt = "png",
+            fileBaseName = if (isVideo) "pip_$overlayId" else "img_$overlayId",
+            fallbackExt = if (isVideo) "mp4" else "png",
             sourceUri = sourceUri,
             ioDispatcher = ioDispatcher,
         ) ?: return@withContext null

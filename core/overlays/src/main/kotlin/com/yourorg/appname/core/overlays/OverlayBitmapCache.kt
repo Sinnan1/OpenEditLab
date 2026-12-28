@@ -27,7 +27,7 @@ class OverlayBitmapCache(
     private val maxDimensionPx: Int = DEFAULT_MAX_DIMENSION_PX,
     maxCacheBytes: Int = DEFAULT_MAX_CACHE_BYTES,
 ) {
-    private val appContext = context.applicationContext
+    internal val appContext = context.applicationContext
 
     private val cache = object : LruCache<String, Bitmap>(maxCacheBytes) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount

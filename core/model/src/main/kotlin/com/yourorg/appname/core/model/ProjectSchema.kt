@@ -184,7 +184,16 @@ data class TextOverlay(
         get() = (endUs - startUs).coerceAtLeast(0L)
 }
 
-/** Image or PNG overlay placed on the normalized canvas coordinate system. */
+/** Source dimensions are in displayed orientation, after container rotation. */
+@Serializable
+data class OverlayVideo(
+    val durationUs: Long,
+    val width: Int,
+    val height: Int,
+    val trimStartUs: Long = 0L,
+)
+
+/** Shared visual layer. Older projects omit video and retain still-image semantics. */
 @Serializable
 data class ImageOverlay(
     val id: String,
@@ -198,9 +207,16 @@ data class ImageOverlay(
     val rotationDegrees: Float = 0f,
     val opacity: Float = 1f,
     val zIndex: Int = 0,
+    val video: OverlayVideo? = null,
 ) {
     val durationUs: Long
         get() = (endUs - startUs).coerceAtLeast(0L)
+
+    fun videoTimeUs(timelineUs: Long): Long? {
+        val source = video ?: return null
+        if (timelineUs !in startUs until endUs) return null
+        return (source.trimStartUs + timelineUs - startUs).takeIf { it in 0L until source.durationUs }
+    }
 }
 
 /** Word-level timing token inside a lyric cue. */

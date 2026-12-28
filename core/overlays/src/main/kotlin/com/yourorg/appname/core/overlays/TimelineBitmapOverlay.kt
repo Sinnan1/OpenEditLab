@@ -100,6 +100,7 @@ open class TimelineBitmapOverlay(
     private val fontRegistry: FontRegistry? = null,
 ) : BitmapOverlay() {
 
+    private val videoFrames = VideoLayerFrames(bitmapCache)
     private var emptyBitmap: Bitmap? = null
     // Ping-pong pair guarantees each redraw yields a distinct Bitmap reference so Media3 1.11.2
     // BitmapOverlay.getTextureId() always re-uploads to OpenGL without per-frame allocations.
@@ -149,6 +150,7 @@ open class TimelineBitmapOverlay(
             overlays = overlays,
             presentationTimeUs = presentationTimeUs,
         )
+        videoFrames.retainActive(activeImages)
         val activeTexts = TextAndLyricResolver.resolveActiveTextOverlays(
             overlays = textOverlaysProvider(),
             presentationTimeUs = presentationTimeUs,
@@ -190,6 +192,7 @@ open class TimelineBitmapOverlay(
             val mutableBitmaps = resolvedBitmaps as MutableMap<String, Bitmap>
             val mutableTokens = imageTokens as MutableMap<String, Int>
             for (overlay in activeImages) {
+                if (overlay.video != null) continue
                 val uri = overlay.sourceUri
                 if (mutableTokens.containsKey(uri)) continue
                 val bmp = bitmapCache.getOrDecode(uri)
@@ -208,6 +211,10 @@ open class TimelineBitmapOverlay(
         }
 
         val signature = buildString {
+            // A video frame can change even if transform, URI and z-index stay fixed.
+            for (layer in activeImages) {
+                layer.videoTimeUs(presentationTimeUs)?.let { append(layer.id).append('@').append(it).append(';') }
+            }
             append(width).append('x').append(height).append('#')
             append(OverlayLayerResolver.computeOverlayFrameSignature(activeImages, imageTokens))
             val textLyricSig = TextAndLyricResolver.computeTextAndLyricSignature(
@@ -241,7 +248,10 @@ open class TimelineBitmapOverlay(
         target.eraseColor(Color.TRANSPARENT)
 
         for (overlay in activeImages) {
-            val bitmap = resolvedBitmaps[overlay.sourceUri] ?: continue
+            val bitmap = if (overlay.video != null) {
+                videoFrames.frame(overlay, presentationTimeUs, width)
+            } else resolvedBitmaps[overlay.sourceUri]
+            if (bitmap == null) continue
             drawImageOverlay(targetCanvas, width, height, overlay, bitmap)
         }
         for (activeText in activeTexts) {
@@ -1093,6 +1103,7 @@ open class TimelineBitmapOverlay(
     }
 
     override fun release() {
+        videoFrames.close()
         super.release()
         for (i in canvasBitmaps.indices) {
             canvases[i] = null

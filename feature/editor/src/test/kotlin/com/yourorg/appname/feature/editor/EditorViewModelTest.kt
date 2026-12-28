@@ -179,6 +179,40 @@ class EditorViewModelTest {
     }
 
     @Test
+    fun simultaneousVideoLayersKeepIndependentOrderAndUndoWithoutChangingMainTracks() = runTest {
+        val repo = createSeededRepo(emptyProject())
+        val reader = FakeMediaMetadataReader(mapOf(
+            "base" to VideoClipMetadata(5_000_000L, 360, 640, 0, true),
+            "pip" to VideoClipMetadata(4_000_000L, 640, 360, 90, true),
+        ))
+        val vm = EditorViewModel("proj-1", repo, reader)
+        advanceUntilIdle()
+        vm.onImportVideoUris(listOf("base"))
+        advanceUntilIdle()
+        fun project() = checkNotNull(vm.uiState.value.project)
+        val base = project()
+        repeat(2) {
+            vm.onImportVideoOverlayUri("pip", "Layer $it", 2_000_000L)
+            advanceUntilIdle()
+        }
+        val (first, second) = project().imageOverlays.sortedBy { it.zIndex }
+        assertEquals(360, first.video?.width)
+        assertEquals(640, first.video?.height)
+        assertEquals(5_000_000L, first.endUs)
+        assertTrue(first.xNorm != second.xNorm)
+        vm.onReorderImageOverlay(second.id, false)
+        assertEquals(second.id, project().imageOverlays.minBy { it.zIndex }.id)
+        vm.onDeleteImageOverlay(first.id)
+        assertEquals(second.id, project().imageOverlays.single().id)
+        vm.onUndo()
+        advanceUntilIdle()
+        assertEquals(2, project().imageOverlays.size)
+        assertEquals(base.videoClips, project().videoClips)
+        assertEquals(base.audioClips, project().audioClips)
+        assertEquals(base.totalDurationUs, project().totalDurationUs)
+    }
+
+    @Test
     fun importVideosAppendsUpdatesDurationAndPersists() = runTest {
         val repo = createSeededRepo(emptyProject())
         val metadataReader = FakeMediaMetadataReader(

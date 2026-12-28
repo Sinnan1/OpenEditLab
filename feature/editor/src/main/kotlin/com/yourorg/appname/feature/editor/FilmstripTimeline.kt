@@ -34,6 +34,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MusicNote
@@ -678,7 +679,7 @@ fun FilmstripTimeline(
                                 id = overlay.id,
                                 label = overlay.displayName,
                                 durationUs = (displayEndUs - displayStartUs).coerceAtLeast(0L),
-                                icon = Icons.Rounded.Image,
+                                icon = if (overlay.video != null) Icons.Rounded.Videocam else Icons.Rounded.Image,
                                 bgColor = OverlayPillBg,
                                 borderColor = if (isSelected) Color.White else OverlayPillBorder,
                                 isSelected = isSelected,
@@ -694,7 +695,9 @@ fun FilmstripTimeline(
                                     if (isPinching) return@DraggableLayerPill
                                     val dur = overlay.durationUs
                                     val rawStart = (overlay.startUs + deltaUs).coerceAtLeast(0L)
-                                    val nextStart = snapSpanMove(rawStart, dur, excludeLayerId = overlay.id)
+                                    val snapped = snapSpanMove(rawStart, dur, excludeLayerId = overlay.id)
+                                    val nextStart = if (overlay.video == null) snapped else
+                                        snapped.coerceIn(0L, (totalDurationUs - dur).coerceAtLeast(0L))
                                     activeLayerDrag = ActiveLayerDragState(
                                         kind = LayerKind.OVERLAY,
                                         id = overlay.id,
@@ -714,7 +717,7 @@ fun FilmstripTimeline(
                                 },
                                 onTrimDrag = { edge, deltaUs ->
                                     if (isPinching) return@DraggableLayerPill
-                                    val minDur = TimelineOperations.MIN_CLIP_DURATION_US
+                                    val minDur = minOf(TimelineOperations.MIN_CLIP_DURATION_US, overlay.durationUs)
                                     val nextStart: Long
                                     val nextEnd: Long
                                     if (edge == TrimEdge.LEFT) {
@@ -728,13 +731,16 @@ fun FilmstripTimeline(
                                         nextEnd = snapSingleEdge(rawEnd, excludeLayerId = overlay.id)
                                             .coerceAtLeast(nextStart + minDur)
                                     }
+                                    val bounded = if (overlay.video != null) {
+                                        TimelineOperations.trimVideoLayer(overlay, nextStart, nextEnd, totalDurationUs)
+                                    } else null
                                     activeLayerDrag = ActiveLayerDragState(
                                         kind = LayerKind.OVERLAY,
                                         id = overlay.id,
                                         mode = if (edge == TrimEdge.LEFT) LayerDragMode.TRIM_LEFT else LayerDragMode.TRIM_RIGHT,
-                                        previewTimelineStartUs = nextStart,
-                                        previewTrimStartUs = nextStart,
-                                        previewTrimEndUs = nextEnd,
+                                        previewTimelineStartUs = bounded?.startUs ?: nextStart,
+                                        previewTrimStartUs = bounded?.startUs ?: nextStart,
+                                        previewTrimEndUs = bounded?.endUs ?: nextEnd,
                                     )
                                 },
                                 onTrimDragEnd = {
