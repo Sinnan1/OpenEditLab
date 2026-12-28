@@ -86,7 +86,16 @@ fun TextEditorDrawer(
     modifier: Modifier = Modifier,
 ) {
     var activeTab by remember { mutableStateOf(TextEditorTab.TEXT) }
-    var draft by remember(overlay.id, overlay.fontId, overlay.text, overlay.animation, overlay.colorArgb, overlay.strokeColorArgb, overlay.strokeWidthPx, overlay.backgroundColorArgb, overlay.fontSizeSp, overlay.opacity) {
+    // Keep text typing smooth without resetting cursor/draft on every keystroke.
+    var draft by remember(
+        overlay.id,
+        overlay.fontId,
+        overlay.animation,
+        overlay.colorArgb,
+        overlay.strokeColorArgb,
+        overlay.strokeWidthPx,
+        overlay.backgroundColorArgb,
+    ) {
         mutableStateOf(overlay)
     }
 

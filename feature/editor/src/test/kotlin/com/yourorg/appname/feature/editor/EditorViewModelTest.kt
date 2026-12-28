@@ -538,6 +538,59 @@ class EditorViewModelTest {
         assertEquals(1, viewModel.uiState.value.project!!.textOverlays.size)
     }
 
+    @Test
+    fun slipAudioClipSourceEnablesMusicModeAndSupportsUndoRedo() = runTest {
+        val repo = createSeededRepo(emptyProject())
+        val metadataReader = FakeMediaMetadataReader(
+            map = mapOf("file:///silent.mp4" to VideoClipMetadata(11_600_000L, 1080, 1920, 0, false)),
+            audioMap = mapOf("file:///song.m4a" to AudioClipMetadata(285_100_000L, "song.m4a")),
+        )
+        var nextId = 1
+        val viewModel = EditorViewModel(
+            projectId = "proj-1",
+            projectRepository = repo,
+            metadataReader = metadataReader,
+            clockEpochMs = { 13_000L },
+            idGenerator = { "id-${nextId++}" },
+        )
+        advanceUntilIdle()
+
+        viewModel.onImportVideoUris(listOf("file:///silent.mp4"))
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.musicModeEnabled)
+
+        viewModel.onImportAudioUri("file:///song.m4a", displayName = "Song", insertPositionUs = 0L)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.musicModeEnabled)
+
+        val audioId = viewModel.uiState.value.selectedAudioClipId!!
+        // Slip 285.1s song under 11.6s video to start at 00:16
+        viewModel.onSlipAudioClipSource(audioId, 16_000_000L)
+        advanceUntilIdle()
+        val slipped = viewModel.uiState.value.project!!.audioClips.single()
+        assertEquals(0L, slipped.timelineStartUs)
+        assertEquals(16_000_000L, slipped.trimStartUs)
+        assertEquals(27_600_000L, slipped.trimEndUs)
+
+        // No-op slip with identical offset doesn't break undo stack
+        viewModel.onSlipAudioClipSource(audioId, 16_000_000L)
+        advanceUntilIdle()
+
+        // Undo restores original 0..285.1s range directly
+        viewModel.onUndo()
+        advanceUntilIdle()
+        val restored = viewModel.uiState.value.project!!.audioClips.single()
+        assertEquals(0L, restored.trimStartUs)
+        assertEquals(285_100_000L, restored.trimEndUs)
+
+        // Redo restores 16s..27.6s range
+        viewModel.onRedo()
+        advanceUntilIdle()
+        val redone = viewModel.uiState.value.project!!.audioClips.single()
+        assertEquals(16_000_000L, redone.trimStartUs)
+        assertEquals(27_600_000L, redone.trimEndUs)
+    }
+
     private class FakeMediaMetadataReader(
         private val map: Map<String, VideoClipMetadata>,
         private val audioMap: Map<String, AudioClipMetadata> = emptyMap(),

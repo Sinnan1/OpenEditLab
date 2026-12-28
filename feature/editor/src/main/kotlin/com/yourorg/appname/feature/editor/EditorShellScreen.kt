@@ -72,6 +72,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -138,41 +139,6 @@ private val EditorTextPrimary = Color(0xFFF4F4F7)
 private val EditorTextMuted = Color(0xFF8A8A98)
 private val EditorTextDisabled = Color(0xFF4A4A55)
 private val EditorDanger = Color(0xFFFF5C5C)
-
-private data class CompositionStructureKey(
-    val aspectRatio: AspectRatio,
-    val clipKeys: List<ClipStructureKey>,
-    val audioKeys: List<AudioStructureKey>,
-    val overlayKeys: List<OverlayStructureKey>,
-    val hasTextOrLyrics: Boolean,
-)
-
-private data class ClipStructureKey(
-    val id: String,
-    val sourceUri: String,
-    val trimStartUs: Long,
-    val trimEndUs: Long,
-    val hasAudio: Boolean,
-    val volume: Float,
-    val effectIds: List<String>,
-)
-
-private data class AudioStructureKey(
-    val id: String,
-    val sourceUri: String,
-    val timelineStartUs: Long,
-    val trimStartUs: Long,
-    val trimEndUs: Long,
-    val volume: Float,
-)
-
-private data class OverlayStructureKey(
-    val id: String,
-    val sourceUri: String,
-    val startUs: Long,
-    val endUs: Long,
-    val zIndex: Int,
-)
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -253,6 +219,7 @@ fun EditorShellScreen(
     var showTextEditorDrawer by remember { mutableStateOf(false) }
     var showTextSubDock by remember { mutableStateOf(false) }
     var showVolumeDrawer by remember { mutableStateOf(false) }
+    var showAudioOffsetDrawer by remember { mutableStateOf(false) }
     var showOpacityDrawer by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
     var liveOverlayPreview by remember { mutableStateOf<ImageOverlay?>(null) }
@@ -323,7 +290,11 @@ fun EditorShellScreen(
                 sourceUri = uri,
             )
             if (imported != null) {
-                resolvedOverlayCache.preload(imported.first.toString())
+                val decoded = resolvedOverlayCache.preload(imported.first.toString())
+                if (decoded == null) {
+                    viewModel.showSnackbar("Could not decode selected image overlay")
+                    return@launch
+                }
                 viewModel.onImportImageOverlayUri(
                     uriString = imported.first.toString(),
                     displayName = imported.second,
@@ -382,6 +353,7 @@ fun EditorShellScreen(
         showLyricStyleDrawer = false
         showTextEditorDrawer = false
         showVolumeDrawer = false
+        showAudioOffsetDrawer = false
         showOpacityDrawer = false
     }
 
@@ -457,6 +429,11 @@ fun EditorShellScreen(
         showVolumeDrawer = true
     }
 
+    fun openAudioOffsetDrawer() {
+        closeAllDrawers()
+        showAudioOffsetDrawer = true
+    }
+
     fun openOpacityDrawer() {
         closeAllDrawers()
         showOpacityDrawer = true
@@ -507,6 +484,9 @@ fun EditorShellScreen(
         if (selectedClip == null && selectedAudioClip == null) {
             showVolumeDrawer = false
         }
+        if (selectedAudioClip == null) {
+            showAudioOffsetDrawer = false
+        }
         if (selectedImageOverlay == null) {
             showOpacityDrawer = false
             liveOverlayPreview = null
@@ -549,59 +529,35 @@ fun EditorShellScreen(
         liveEffectHolders.keys.retainAll(validEffectKeys)
     }
 
-    // Recompile Media3 Composition only when structure/trim/ratio/audio/overlay-timing changes
-    // (NOT on color slider, effect intensity, or live overlay drag/pinch/rotate/opacity edits)
-    val hasTextOrLyrics = project?.textOverlays?.isNotEmpty() == true ||
-        project?.lyricCues?.isNotEmpty() == true ||
-        uiState.streamingLyricCues.isNotEmpty()
-
-    val compositionStructureKey = remember(
+    // Recompile Media3 Composition only when CompositionBuildKey actually changes.
+    // Guarded by lastAppliedBuildKey so transient UI state, selection, playback start,
+    // slider drags, and live overlay gestures never trigger a player reset.
+    val hasStreamingLyrics = uiState.streamingLyricCues.isNotEmpty()
+    val compositionBuildKey = remember(
         project?.aspectRatio,
         project?.videoClips,
         project?.audioClips,
         project?.imageOverlays,
-        hasTextOrLyrics,
+        project?.textOverlays?.isNotEmpty(),
+        project?.lyricCues?.isNotEmpty(),
+        hasStreamingLyrics,
     ) {
         project?.let { p ->
-            CompositionStructureKey(
-                aspectRatio = p.aspectRatio,
-                clipKeys = p.videoClips.map { clip ->
-                    ClipStructureKey(
-                        id = clip.id,
-                        sourceUri = clip.sourceUri,
-                        trimStartUs = clip.trimStartUs,
-                        trimEndUs = clip.trimEndUs,
-                        hasAudio = clip.hasAudio,
-                        volume = clip.volume,
-                        effectIds = clip.effects.map { it.effectId },
-                    )
-                },
-                audioKeys = p.audioClips.map { audio ->
-                    AudioStructureKey(
-                        id = audio.id,
-                        sourceUri = audio.sourceUri,
-                        timelineStartUs = audio.timelineStartUs,
-                        trimStartUs = audio.trimStartUs,
-                        trimEndUs = audio.trimEndUs,
-                        volume = audio.volume,
-                    )
-                },
-                overlayKeys = p.imageOverlays.map { overlay ->
-                    OverlayStructureKey(
-                        id = overlay.id,
-                        sourceUri = overlay.sourceUri,
-                        startUs = overlay.startUs,
-                        endUs = overlay.endUs,
-                        zIndex = overlay.zIndex,
-                    )
-                },
-                hasTextOrLyrics = hasTextOrLyrics,
+            CompositionBuildKey.fromProject(
+                project = p,
+                hasStreamingLyrics = hasStreamingLyrics,
             )
         }
     }
+    var lastAppliedBuildKey by remember(previewController) {
+        mutableStateOf<CompositionBuildKey?>(null)
+    }
 
-    LaunchedEffect(compositionStructureKey) {
+    LaunchedEffect(compositionBuildKey) {
         val currentProject = project ?: return@LaunchedEffect
+        val key = compositionBuildKey ?: return@LaunchedEffect
+        if (key == lastAppliedBuildKey) return@LaunchedEffect
+
         currentProject.videoClips.forEach { clip ->
             liveAdjustmentHolders.getOrPut(clip.id) {
                 LiveAdjustmentHolder(clip.adjustments)
@@ -633,15 +589,34 @@ fun EditorShellScreen(
                 liveLyricCuesProvider = { latestLyricCues.value },
                 liveLyricStyleProvider = { latestLyricStyle.value },
             )
+            // Read live StateFlow value (not potentially stale Compose snapshot) so rebuilds
+            // preserve the exact playhead position instead of resetting to 00:00.
+            val liveSeekUs = previewController.currentPositionUs.value
             previewController.setComposition(
                 composition = composition,
-                seekPositionUs = currentPositionUs,
+                seekPositionUs = liveSeekUs,
                 totalDurationUs = currentProject.totalDurationUs,
             )
+            lastAppliedBuildKey = key
         }.onFailure { error ->
             viewModel.showSnackbar(
                 error.localizedMessage ?: "Failed to prepare video preview",
             )
+        }
+    }
+
+    // Repaint the paused frame whenever non-structural edits (text, font, style, lyrics,
+    // adjustments, effect intensity, overlay transform, undo/redo) commit without rebuilding Composition.
+    LaunchedEffect(
+        project?.videoClips,
+        project?.imageOverlays,
+        project?.textOverlays,
+        project?.lyricCues,
+        project?.lyricStyle,
+        uiState.streamingLyricCues,
+    ) {
+        if (!isPlaying && compositionBuildKey != null && lastAppliedBuildKey == compositionBuildKey) {
+            previewController.refreshCurrentFrame()
         }
     }
 
@@ -749,6 +724,7 @@ fun EditorShellScreen(
                 onOverlayTransformChange = { updated ->
                     liveOverlayPreview = updated
                     liveOverlayTransformHolder.setOverride(updated)
+                    previewController.refreshCurrentFrameThrottled()
                 },
                 onOverlayTransformCommit = { updated ->
                     liveOverlayPreview = null
@@ -761,15 +737,18 @@ fun EditorShellScreen(
                         rotationDegrees = updated.rotationDegrees,
                         opacity = updated.opacity,
                     )
+                    previewController.refreshCurrentFrame()
                 },
                 onTextTransformChange = { updated ->
                     liveTextPreview = updated
                     liveTextTransformHolder.setOverride(updated)
+                    previewController.refreshCurrentFrameThrottled()
                 },
                 onTextTransformCommit = { updated ->
                     liveTextPreview = null
                     liveTextTransformHolder.setOverride(null)
                     viewModel.onUpdateTextOverlay(updated)
+                    previewController.refreshCurrentFrame()
                 },
                 onTextDoubleTap = ::openTextEditorForSelected,
                 onEmptyTap = ::launchVideoPicker,
@@ -800,9 +779,11 @@ fun EditorShellScreen(
                             liveAdjustmentHolders
                                 .getOrPut(selectedClip.id) { LiveAdjustmentHolder(updated) }
                                 .update(updated)
+                            previewController.refreshCurrentFrameThrottled()
                         },
                         onCommit = { updated ->
                             viewModel.onUpdateClipAdjustments(selectedClip.id, updated)
+                            previewController.refreshCurrentFrame()
                         },
                         onDismiss = { showAdjustDrawer = false },
                     )
@@ -818,6 +799,7 @@ fun EditorShellScreen(
                                 }
                                 .update(defaultIntensity)
                             viewModel.onApplyOrToggleEffect(selectedClip.id, effectId, defaultIntensity)
+                            previewController.refreshCurrentFrame()
                         },
                         onLiveIntensityChange = { effectId, intensity ->
                             liveEffectHolders
@@ -825,15 +807,19 @@ fun EditorShellScreen(
                                     LiveEffectHolder(intensity)
                                 }
                                 .update(intensity)
+                            previewController.refreshCurrentFrameThrottled()
                         },
                         onCommitIntensity = { effectId, intensity ->
                             viewModel.onUpdateEffectIntensity(selectedClip.id, effectId, intensity)
+                            previewController.refreshCurrentFrame()
                         },
                         onRemoveEffect = { effectId ->
                             viewModel.onRemoveEffect(selectedClip.id, effectId)
+                            previewController.refreshCurrentFrame()
                         },
                         onClearAll = {
                             viewModel.onClearClipEffects(selectedClip.id)
+                            previewController.refreshCurrentFrame()
                         },
                         onDismiss = { showEffectsDrawer = false },
                     )
@@ -846,11 +832,16 @@ fun EditorShellScreen(
                         recommendedModelTier = uiState.recommendedModelTier,
                         downloadingTier = uiState.downloadingTier,
                         selectedLanguageCode = uiState.selectedLanguageCode,
+                        selectedAudioSource = uiState.selectedAudioSource,
+                        musicModeEnabled = uiState.musicModeEnabled,
+                        hasAudioClips = project?.audioClips?.isNotEmpty() == true,
                         useDtwTiming = uiState.useDtwTiming,
                         generationState = uiState.lyricGenerationState,
                         lyricCues = project?.lyricCues.orEmpty(),
                         streamingCues = uiState.streamingLyricCues,
                         onSelectLanguage = viewModel::onSelectLanguage,
+                        onSelectAudioSource = viewModel::onSelectAudioSource,
+                        onToggleMusicMode = viewModel::onToggleMusicMode,
                         onToggleUseDtw = viewModel::onToggleUseDtwTiming,
                         onSelectActiveModel = viewModel::onSelectActiveModel,
                         onDownloadTier = viewModel::onDownloadModel,
@@ -874,11 +865,13 @@ fun EditorShellScreen(
                         onLiveChange = { updated ->
                             liveTextPreview = updated
                             liveTextTransformHolder.setOverride(updated)
+                            previewController.refreshCurrentFrameThrottled()
                         },
                         onCommit = { updated ->
                             liveTextPreview = null
                             liveTextTransformHolder.setOverride(null)
                             viewModel.onUpdateTextOverlay(updated)
+                            previewController.refreshCurrentFrame()
                         },
                         onImportFontClick = {
                             launchFontPicker(targetTextId = selectedTextOverlay.id)
@@ -888,8 +881,12 @@ fun EditorShellScreen(
                             liveTextPreview = null
                             liveTextTransformHolder.setOverride(null)
                             viewModel.onDeleteTextOverlay(selectedTextOverlay.id)
+                            previewController.refreshCurrentFrame()
                         },
-                        onDismiss = { showTextEditorDrawer = false },
+                        onDismiss = {
+                            showTextEditorDrawer = false
+                            previewController.refreshCurrentFrame()
+                        },
                     )
                 }
 
@@ -899,10 +896,12 @@ fun EditorShellScreen(
                         availableFonts = uiState.availableFonts,
                         onLiveChange = { style ->
                             liveLyricStyleOverride = style
+                            previewController.refreshCurrentFrameThrottled()
                         },
                         onCommit = { style ->
                             liveLyricStyleOverride = null
                             viewModel.onUpdateLyricStyle(style)
+                            previewController.refreshCurrentFrame()
                         },
                         onImportFontClick = {
                             launchFontPicker(targetLyrics = true)
@@ -910,6 +909,7 @@ fun EditorShellScreen(
                         onDismiss = {
                             liveLyricStyleOverride = null
                             showLyricStyleDrawer = false
+                            previewController.refreshCurrentFrame()
                         },
                     )
                 }
@@ -944,6 +944,17 @@ fun EditorShellScreen(
                     )
                 }
 
+                showAudioOffsetDrawer && selectedAudioClip != null -> {
+                    AudioStartOffsetDrawer(
+                        audioClip = selectedAudioClip,
+                        totalVideoDurationUs = totalDurationUs,
+                        onCommit = { newTrimStartUs ->
+                            viewModel.onSlipAudioClipSource(selectedAudioClip.id, newTrimStartUs)
+                        },
+                        onDismiss = { showAudioOffsetDrawer = false },
+                    )
+                }
+
                 showOpacityDrawer && selectedImageOverlay != null -> {
                     LayerValueDrawer(
                         title = "Overlay Opacity",
@@ -956,6 +967,7 @@ fun EditorShellScreen(
                             val updated = selectedImageOverlay.copy(opacity = opacity)
                             liveOverlayPreview = updated
                             liveOverlayTransformHolder.setOverride(updated)
+                            previewController.refreshCurrentFrameThrottled()
                         },
                         onCommit = { opacity ->
                             liveOverlayPreview = null
@@ -964,6 +976,7 @@ fun EditorShellScreen(
                                 overlayId = selectedImageOverlay.id,
                                 opacity = opacity,
                             )
+                            previewController.refreshCurrentFrame()
                         },
                         onDismiss = { showOpacityDrawer = false },
                     )
@@ -1038,6 +1051,7 @@ fun EditorShellScreen(
                             }
                         },
                         onVolumeClick = ::openVolumeDrawer,
+                        onSongPartClick = ::openAudioOffsetDrawer,
                         onOpacityClick = ::openOpacityDrawer,
                         onOverlayForwardClick = {
                             selectedImageOverlay?.let {
@@ -1233,11 +1247,15 @@ private fun EditorPreviewViewport(
             contentAlignment = Alignment.Center,
         ) {
             if (hasClips) {
-                PlayerSurface(
-                    player = previewController.player,
-                    surfaceType = SURFACE_TYPE_SURFACE_VIEW,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                // Keying PlayerSurface by aspectRatio forces clean SurfaceHolder recreation when
+                // cycling 16:9 / 1:1 / 9:16 so framing never gets stuck in a corner while paused.
+                key(aspectRatio) {
+                    PlayerSurface(
+                        player = previewController.player,
+                        surfaceType = SURFACE_TYPE_SURFACE_VIEW,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
 
                 val canvasWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
                 val canvasHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
@@ -1489,6 +1507,7 @@ private fun EditorToolDock(
     onSplitClick: () -> Unit,
     onDeleteClick: () -> Unit,
     onVolumeClick: () -> Unit,
+    onSongPartClick: () -> Unit,
     onOpacityClick: () -> Unit,
     onOverlayForwardClick: () -> Unit,
     onOverlayBackClick: () -> Unit,
@@ -1554,6 +1573,11 @@ private fun EditorToolDock(
                     icon = Icons.AutoMirrored.Rounded.ArrowBack,
                     label = "Back",
                     onClick = onBackClick,
+                )
+                DockToolItem(
+                    icon = Icons.Rounded.ContentCut,
+                    label = "Song Part",
+                    onClick = onSongPartClick,
                 )
                 DockToolItem(
                     icon = Icons.AutoMirrored.Rounded.VolumeUp,

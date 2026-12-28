@@ -403,4 +403,40 @@ class TimelineOperationsTest {
         assertEquals(TimelineOperations.MIN_LYRIC_FONT_SIZE_SP, styled.lyricStyle.textSizeSp)
         assertEquals(styled, TimelineOperations.updateLyricStyle(styled, styled.lyricStyle))
     }
+
+    @Test
+    fun slipAudioClipSourceClampsToSourceBoundsAndPreservesTimelineStart() {
+        val base = baseProject(listOf(clip("v1", 11_600_000L)))
+        val song = AudioClip(
+            id = "a1",
+            sourceUri = "file:///song.m4a",
+            sourceDurationUs = 285_100_000L,
+            timelineStartUs = 0L,
+            trimStartUs = 0L,
+            trimEndUs = 285_100_000L,
+        )
+        val withSong = TimelineOperations.addAudioClip(base, song)
+
+        // Slipping to 00:16 preserves timelineStartUs=0 and clips window to 11.6s video length
+        val at16s = TimelineOperations.slipAudioClipSource(withSong, "a1", 16_000_000L)
+        val c1 = at16s.audioClips.single()
+        assertEquals(0L, c1.timelineStartUs)
+        assertEquals(16_000_000L, c1.trimStartUs)
+        assertEquals(27_600_000L, c1.trimEndUs)
+
+        // Slipping past end clamps to sourceDurationUs - windowDurationUs
+        val pastEnd = TimelineOperations.slipAudioClipSource(at16s, "a1", 500_000_000L)
+        val c2 = pastEnd.audioClips.single()
+        assertEquals(285_100_000L - 11_600_000L, c2.trimStartUs)
+        assertEquals(285_100_000L, c2.trimEndUs)
+
+        // Slipping negative clamps to 0
+        val negative = TimelineOperations.slipAudioClipSource(c2.let { pastEnd }, "a1", -5_000_000L)
+        val c3 = negative.audioClips.single()
+        assertEquals(0L, c3.trimStartUs)
+        assertEquals(11_600_000L, c3.trimEndUs)
+
+        // No-op returns exact same project
+        assertEquals(negative, TimelineOperations.slipAudioClipSource(negative, "a1", 0L))
+    }
 }

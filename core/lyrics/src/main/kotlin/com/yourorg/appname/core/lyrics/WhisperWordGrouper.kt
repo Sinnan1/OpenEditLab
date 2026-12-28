@@ -22,9 +22,45 @@ data class RawWhisperSegment(
 
 /**
  * Pure Kotlin converter that merges Whisper BPE sub-word tokens into clean,
- * monotonically timed [LyricWord] and [LyricCue] entries.
+ * monotonically timed [LyricWord] and [LyricCue] entries while stripping
+ * non-speech hallucination markers (`[BLANK_AUDIO]`, `[MUSIC]`, `(silence)`, etc.).
  */
 object WhisperWordGrouper {
+
+    private val STANDALONE_BRACKET_MARKER = Regex("^\\[[^\\]]+\\]$")
+    private val STANDALONE_PAREN_MARKER = Regex("^\\([^\\)]+\\)$")
+    private val INLINE_NON_SPEECH_MARKER = Regex(
+        "\\[(?:_[^\\]]+|BLANK_AUDIO|MUSIC|APPLAUSE|LAUGHTER|SILENCE|NOISE|INAUDIBLE|SINGING|HUMMING|BELL|BEEPING|GASP|SIGH|GROAN|COUGH|SNEEZE|SNORT|CHUCKLE|CHEERING|CLAPPING|FOOTSTEPS|WIND|RAIN)\\]|" +
+            "\\((?:blank audio|silence|music|applause|laughter|noise|inaudible|singing|humming|cough|sigh|gasp|cheering|clapping)\\)",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val KNOWN_NON_SPEECH_WORDS = setOf(
+        "blank_audio",
+        "blank audio",
+        "music",
+        "applause",
+        "laughter",
+        "silence",
+        "noise",
+        "inaudible",
+        "singing",
+        "humming",
+        "cheering",
+        "clapping",
+        "cough",
+        "sigh",
+        "gasp",
+        "groan",
+        "sneeze",
+        "snort",
+        "chuckle",
+        "bell",
+        "beeping",
+        "footsteps",
+        "wind",
+        "rain",
+    )
 
     fun groupSegments(segments: List<RawWhisperSegment>): List<LyricCue> {
         val cues = mutableListOf<LyricCue>()
@@ -33,12 +69,13 @@ object WhisperWordGrouper {
         for (segment in segments) {
             val cueStartUs = segment.startUs.coerceAtLeast(0L)
             val cueEndUs = segment.endUs.coerceAtLeast(cueStartUs)
-            val words = mergeTokensIntoWords(segment.tokens, cueStartUs, cueEndUs)
+            val rawWords = mergeTokensIntoWords(segment.tokens, cueStartUs, cueEndUs)
+            val words = rawWords.filterNot { isNonSpeechMarkerWord(it.text) }
 
-            val cueText = if (words.isNotEmpty()) {
-                words.joinToString(" ") { it.text }.trim()
+            val cueText = if (rawWords.isNotEmpty()) {
+                stripInlineMarkers(words.joinToString(" ") { it.text })
             } else {
-                segment.text.trim()
+                stripInlineMarkers(segment.text)
             }
             if (cueText.isEmpty()) continue
 
@@ -92,9 +129,9 @@ object WhisperWordGrouper {
                 continue
             }
 
-            // Skip Whisper bracketed metadata tags like [_BEG_], [MUSIC], etc.
+            // Skip standalone Whisper metadata/non-speech tokens like [_BEG_], [MUSIC], [BLANK_AUDIO]
             val trimmed = raw.trim()
-            if (isSpecialMarkerText(trimmed)) continue
+            if (isNonSpeechMarkerWord(trimmed)) continue
 
             val startsNewWord = !hasWord || raw.startsWith(' ') || raw.startsWith('\u2581')
             val cleanPiece = trimmed.trimStart('\u2581')
@@ -142,6 +179,23 @@ object WhisperWordGrouper {
         return candidate.coerceIn(startUs, cueEndUs)
     }
 
-    private fun isSpecialMarkerText(trimmed: String): Boolean =
-        trimmed.startsWith("[_") && trimmed.endsWith("]")
+    internal fun isNonSpeechMarkerWord(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return false
+        if (trimmed.startsWith("[_") && trimmed.endsWith("]")) return true
+        if (STANDALONE_BRACKET_MARKER.matches(trimmed)) {
+            val inner = trimmed.substring(1, trimmed.length - 1).trim().lowercase()
+            return inner.startsWith("_") || inner in KNOWN_NON_SPEECH_WORDS || inner.all { it.isUpperCase() || it == '_' || it == ' ' }
+        }
+        if (STANDALONE_PAREN_MARKER.matches(trimmed)) {
+            val inner = trimmed.substring(1, trimmed.length - 1).trim().lowercase()
+            return inner in KNOWN_NON_SPEECH_WORDS
+        }
+        return false
+    }
+
+    internal fun stripInlineMarkers(text: String): String {
+        val stripped = INLINE_NON_SPEECH_MARKER.replace(text, " ")
+        return stripped.replace(Regex("\\s+"), " ").trim()
+    }
 }

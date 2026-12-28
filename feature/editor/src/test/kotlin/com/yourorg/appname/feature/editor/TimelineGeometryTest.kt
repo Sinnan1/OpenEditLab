@@ -101,4 +101,29 @@ class TimelineGeometryTest {
         assertEquals(500_000L, rightClampedMin.trimStartUs)
         assertEquals(500_000L + TimelineOperations.MIN_CLIP_DURATION_US, rightClampedMin.trimEndUs)
     }
+
+    @Test
+    fun timelineBoundsStayClampedToVideoDurationEvenWithLongAudioTrack() {
+        val videoDurationUs = 11_600_000L // 11.6s video
+        val longAudioEndUs = 285_000_000L // 285s audio track
+
+        val boundUs = TimelineGeometry.computeTimelineBoundUs(videoDurationUs)
+        assertEquals(videoDurationUs, boundUs)
+
+        // Long audio starting at 0s is clipped visually to [0, 11.6s]
+        assertEquals(
+            0L to 11_600_000L,
+            TimelineGeometry.clampSpanToTimeline(0L, longAudioEndUs, boundUs),
+        )
+        // Audio starting at 5s is clipped to [5s, 11.6s]
+        assertEquals(
+            5_000_000L to 11_600_000L,
+            TimelineGeometry.clampSpanToTimeline(5_000_000L, longAudioEndUs, boundUs),
+        )
+        // Overlay wholly past end returns null
+        assertEquals(
+            null,
+            TimelineGeometry.clampSpanToTimeline(12_000_000L, 15_000_000L, boundUs),
+        )
+    }
 }

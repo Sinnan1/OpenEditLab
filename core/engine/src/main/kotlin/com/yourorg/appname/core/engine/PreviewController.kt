@@ -1,6 +1,8 @@
 package com.yourorg.appname.core.engine
 
 import android.content.Context
+import android.os.SystemClock
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -21,18 +23,27 @@ import kotlinx.coroutines.launch
 
 /**
  * Manages live timeline preview playback via Media3 [CompositionPlayer].
+ *
+ * Enables `experimentalSetEnableReplayableCache(true)` so paused edits (text, font,
+ * overlay transforms, color sliders, effects) can call [refreshCurrentFrame] to re-run
+ * the GPU effect graph without stalling on a decoder re-seek.
  */
 @OptIn(UnstableApi::class)
 class PreviewController(context: Context) {
 
-    private val compositionPlayer = CompositionPlayer.Builder(context.applicationContext).build()
+    private val compositionPlayer = CompositionPlayer.Builder(context.applicationContext)
+        .experimentalSetEnableReplayableCache(true)
+        .build()
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var pollingJob: Job? = null
+    private var trailingRefreshJob: Job? = null
     private var totalDurationUs: Long = 0L
     private var hasComposition: Boolean = false
+    private var hasRenderedFrame: Boolean = false
     private var isEnded: Boolean = false
     private var isReleased: Boolean = false
+    private var lastRefreshMs: Long = 0L
 
     val player: Player
         get() = compositionPlayer
@@ -49,6 +60,10 @@ class PreviewController(context: Context) {
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(playing: Boolean) {
             if (isReleased) return
+            if (playing && compositionPlayer.playbackState == Player.STATE_ENDED) {
+                forceEndedUiState()
+                return
+            }
             _isPlaying.value = playing
             if (playing) {
                 isEnded = false
@@ -63,16 +78,14 @@ class PreviewController(context: Context) {
             if (isReleased) return
             when (playbackState) {
                 Player.STATE_ENDED -> {
-                    isEnded = true
-                    compositionPlayer.pause()
-                    _isPlaying.value = false
-                    stopPolling()
-                    if (totalDurationUs > 0L) {
-                        _currentPositionUs.value = totalDurationUs
-                    }
+                    forceEndedUiState()
                 }
 
                 Player.STATE_READY -> {
+                    hasRenderedFrame = true
+                    if (!compositionPlayer.isPlaying) {
+                        _isPlaying.value = false
+                    }
                     syncCurrentPosition()
                 }
 
@@ -80,8 +93,14 @@ class PreviewController(context: Context) {
             }
         }
 
+        override fun onRenderedFirstFrame() {
+            if (isReleased) return
+            hasRenderedFrame = true
+        }
+
         override fun onPlayerError(error: PlaybackException) {
             if (isReleased) return
+            Log.w(TAG, "CompositionPlayer error: ${error.errorCodeName} - ${error.message}", error)
             _playbackError.value = error.localizedMessage ?: "Playback error (${error.errorCodeName})"
             _isPlaying.value = false
             stopPolling()
@@ -100,9 +119,13 @@ class PreviewController(context: Context) {
         if (isReleased) return
         _playbackError.value = null
         stopPolling()
+        trailingRefreshJob?.cancel()
+        trailingRefreshJob = null
+        compositionPlayer.playWhenReady = false
         compositionPlayer.pause()
         _isPlaying.value = false
         isEnded = false
+        hasRenderedFrame = false
 
         if (composition == null) {
             hasComposition = false
@@ -116,7 +139,6 @@ class PreviewController(context: Context) {
         hasComposition = true
         this.totalDurationUs = totalDurationUs.coerceAtLeast(0L)
         val clampedUs = clampPositionUs(seekPositionUs)
-        compositionPlayer.playWhenReady = false
         compositionPlayer.setComposition(composition, clampedUs / 1_000L)
         compositionPlayer.prepare()
         _currentPositionUs.value = clampedUs
@@ -133,17 +155,23 @@ class PreviewController(context: Context) {
 
     fun play() {
         if (isReleased || !hasComposition) return
-        if (isEnded || (totalDurationUs > 0L && _currentPositionUs.value >= totalDurationUs)) {
+        val atOrNearEnd = isEnded ||
+            compositionPlayer.playbackState == Player.STATE_ENDED ||
+            (totalDurationUs > 0L && _currentPositionUs.value >= (totalDurationUs - END_OF_TIMELINE_TOLERANCE_US))
+        if (atOrNearEnd) {
             isEnded = false
             compositionPlayer.seekTo(0L)
             _currentPositionUs.value = 0L
         }
+        compositionPlayer.playWhenReady = true
         compositionPlayer.play()
     }
 
     fun pause() {
         if (isReleased) return
+        compositionPlayer.playWhenReady = false
         compositionPlayer.pause()
+        _isPlaying.value = false
         stopPolling()
     }
 
@@ -155,19 +183,89 @@ class PreviewController(context: Context) {
         _currentPositionUs.value = clampedUs
     }
 
+    /**
+     * Immediately re-renders the current paused frame through Media3's GL effect graph
+     * (`OverlayEffect`, `ColorAdjustmentEffect`, `ShaderEffectProgram`) without resetting position.
+     * Safe no-op while playing or before a composition is loaded.
+     */
+    fun refreshCurrentFrame() {
+        if (isReleased || !hasComposition || _isPlaying.value || compositionPlayer.isPlaying) return
+        trailingRefreshJob?.cancel()
+        trailingRefreshJob = null
+        lastRefreshMs = SystemClock.elapsedRealtime()
+        dispatchRedraw()
+    }
+
+    /**
+     * Throttled variant of [refreshCurrentFrame] for continuous drags/typing/slider scrubs
+     * while paused, with a guaranteed trailing refresh so the final edit always paints.
+     */
+    fun refreshCurrentFrameThrottled(minIntervalMs: Long = DEFAULT_REFRESH_THROTTLE_MS) {
+        if (isReleased || !hasComposition || _isPlaying.value || compositionPlayer.isPlaying) return
+        val now = SystemClock.elapsedRealtime()
+        val elapsed = now - lastRefreshMs
+        if (elapsed >= minIntervalMs) {
+            trailingRefreshJob?.cancel()
+            trailingRefreshJob = null
+            lastRefreshMs = now
+            dispatchRedraw()
+        } else if (trailingRefreshJob?.isActive != true) {
+            val waitMs = (minIntervalMs - elapsed).coerceAtLeast(16L)
+            trailingRefreshJob = mainScope.launch {
+                delay(waitMs)
+                if (!isReleased && hasComposition && !_isPlaying.value && !compositionPlayer.isPlaying) {
+                    lastRefreshMs = SystemClock.elapsedRealtime()
+                    dispatchRedraw()
+                }
+            }
+        }
+    }
+
     fun release() {
         if (isReleased) return
         isReleased = true
         stopPolling()
+        trailingRefreshJob?.cancel()
+        trailingRefreshJob = null
         compositionPlayer.removeListener(listener)
         compositionPlayer.release()
         mainScope.cancel()
+    }
+
+    private fun dispatchRedraw() {
+        if (isReleased || !hasComposition) return
+        if (hasRenderedFrame) {
+            val redrew = runCatching {
+                compositionPlayer.experimentalRedrawLastFrame()
+                true
+            }.onFailure { err ->
+                Log.w(TAG, "experimentalRedrawLastFrame failed, falling back to seekTo: ${err.message}")
+            }.getOrDefault(false)
+            if (redrew) return
+        }
+        val clampedMs = clampPositionUs(_currentPositionUs.value) / 1_000L
+        runCatching { compositionPlayer.seekTo(clampedMs) }
+    }
+
+    private fun forceEndedUiState() {
+        isEnded = true
+        compositionPlayer.playWhenReady = false
+        compositionPlayer.pause()
+        _isPlaying.value = false
+        stopPolling()
+        if (totalDurationUs > 0L) {
+            _currentPositionUs.value = totalDurationUs
+        }
     }
 
     private fun startPolling() {
         if (pollingJob?.isActive == true) return
         pollingJob = mainScope.launch {
             while (isActive && !isReleased) {
+                if (compositionPlayer.playbackState == Player.STATE_ENDED) {
+                    forceEndedUiState()
+                    break
+                }
                 syncCurrentPosition()
                 delay(POLL_INTERVAL_MS)
             }
@@ -192,6 +290,9 @@ class PreviewController(context: Context) {
         }
 
     companion object {
+        private const val TAG = "PreviewController"
         private const val POLL_INTERVAL_MS = 33L
+        const val DEFAULT_REFRESH_THROTTLE_MS = 65L
+        const val END_OF_TIMELINE_TOLERANCE_US = 50_000L
     }
 }

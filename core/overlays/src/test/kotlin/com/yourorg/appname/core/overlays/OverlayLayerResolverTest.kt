@@ -57,4 +57,44 @@ class OverlayLayerResolverTest {
         val sigOpacity = OverlayLayerResolver.computeOverlayFrameSignature(listOf(base.copy(opacity = 0.6f)))
         assertNotEquals(sig1, sigOpacity)
     }
+
+    @Test
+    fun frameSignatureInvalidatesWhenImageTransitionsFromMissingToLoaded() {
+        val overlay = ImageOverlay(
+            id = "o1",
+            sourceUri = "file:///photo.png",
+            startUs = 0L,
+            endUs = 3_000_000L,
+        )
+
+        val sigUnloaded = OverlayLayerResolver.computeOverlayFrameSignature(
+            activeImages = listOf(overlay),
+            imageBitmapTokens = mapOf(overlay.sourceUri to 0),
+        )
+        val sigLoaded = OverlayLayerResolver.computeOverlayFrameSignature(
+            activeImages = listOf(overlay),
+            imageBitmapTokens = mapOf(overlay.sourceUri to 12345),
+        )
+        val sigReloaded = OverlayLayerResolver.computeOverlayFrameSignature(
+            activeImages = listOf(overlay),
+            imageBitmapTokens = mapOf(overlay.sourceUri to 67890),
+        )
+
+        assertNotEquals(sigUnloaded, sigLoaded)
+        assertNotEquals(sigLoaded, sigReloaded)
+        assertEquals(
+            sigLoaded,
+            OverlayLayerResolver.computeOverlayFrameSignature(
+                activeImages = listOf(overlay),
+                imageBitmapTokens = mapOf(overlay.sourceUri to 12345),
+            ),
+        )
+    }
+
+    @Test
+    fun inSampleSizeDownsamplesLargeImages() {
+        assertEquals(1, OverlayBitmapCache.computeInSampleSize(800, 600, 1280))
+        assertEquals(2, OverlayBitmapCache.computeInSampleSize(3000, 2000, 1280))
+        assertEquals(4, OverlayBitmapCache.computeInSampleSize(6000, 4000, 1280))
+    }
 }

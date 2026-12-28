@@ -1,6 +1,7 @@
 package com.yourorg.appname.core.lyrics
 
 import android.content.Context
+import android.util.Log
 import com.yourorg.appname.core.model.LyricCue
 import com.yourorg.appname.core.model.Project
 import kotlinx.coroutines.CancellationException
@@ -14,13 +15,24 @@ import kotlin.coroutines.coroutineContext
 /** Progress callback emitted during offline auto-lyrics generation. */
 sealed interface LyricsGenerationProgress {
     data class ExtractingAudio(val progress: Float) : LyricsGenerationProgress
+    data object LoadingModel : LyricsGenerationProgress
     data class Transcribing(val progress: Float) : LyricsGenerationProgress
 }
 
+/** Final output of offline Auto-Lyrics generation with non-speech metadata. */
+data class LyricsGenerationResult(
+    val cues: List<LyricCue>,
+    val hadRawNonSpeechOutput: Boolean,
+    val peakAmplitude: Float,
+    val videoTrackSamples: Int,
+    val audioTrackSamples: Int,
+)
+
 /**
- * Orchestrates offline timeline audio extraction (0..20%), optional RMS silence
- * splitting, reused-context `whisper.cpp` inference (20..100%), timestamp remapping,
- * live segment streaming, and guaranteed native memory cleanup.
+ * Orchestrates offline timeline audio extraction (0..20%), model load (20%),
+ * optional RMS silence splitting (disabled in `musicMode`), reused-context
+ * `whisper.cpp` inference (20..100%), timestamp remapping, live segment streaming,
+ * and guaranteed native memory cleanup.
  */
 class OfflineLyricsGenerator(
     private val context: Context,
@@ -35,12 +47,36 @@ class OfflineLyricsGenerator(
     suspend fun generateLyrics(
         project: Project,
         languageCode: String = "auto",
+        audioSource: AudioTranscriptionSource = AudioTranscriptionSource.TIMELINE_MIX,
+        musicMode: Boolean = false,
         useDtwOverride: Boolean? = null,
         numThreadsOverride: Int? = null,
         modelFileOverride: File? = null,
         onProgress: (LyricsGenerationProgress) -> Unit = {},
         onPartialCues: (List<LyricCue>) -> Unit = {},
-    ): List<LyricCue> = withContext(inferenceDispatcher) {
+    ): List<LyricCue> = generateLyricsWithResult(
+        project = project,
+        languageCode = languageCode,
+        audioSource = audioSource,
+        musicMode = musicMode,
+        useDtwOverride = useDtwOverride,
+        numThreadsOverride = numThreadsOverride,
+        modelFileOverride = modelFileOverride,
+        onProgress = onProgress,
+        onPartialCues = onPartialCues,
+    ).cues
+
+    suspend fun generateLyricsWithResult(
+        project: Project,
+        languageCode: String = "auto",
+        audioSource: AudioTranscriptionSource = AudioTranscriptionSource.TIMELINE_MIX,
+        musicMode: Boolean = false,
+        useDtwOverride: Boolean? = null,
+        numThreadsOverride: Int? = null,
+        modelFileOverride: File? = null,
+        onProgress: (LyricsGenerationProgress) -> Unit = {},
+        onPartialCues: (List<LyricCue>) -> Unit = {},
+    ): LyricsGenerationResult = withContext(inferenceDispatcher) {
         if (project.videoClips.isEmpty()) {
             error("Add at least one video clip before generating lyrics")
         }
@@ -48,25 +84,39 @@ class OfflineLyricsGenerator(
         val modelFile = modelFileOverride ?: modelManager.getActiveModelFile()
             ?: error("Whisper model is not installed yet")
 
-        // Stage 1: Stream edited timeline audio directly to 16kHz mono float PCM
+        // Stage 1: Extract & mix edited timeline audio directly to 16kHz mono float PCM
         onProgress(LyricsGenerationProgress.ExtractingAudio(0f))
-        val samples = audioExtractor.extractTimelineAudio(project) { audioFraction ->
+        val extracted = audioExtractor.extractTimelineAudioResult(
+            project = project,
+            source = audioSource,
+        ) { audioFraction ->
             onProgress(LyricsGenerationProgress.ExtractingAudio(audioFraction.coerceIn(0f, 1f)))
         }
+        val samples = extracted.samples
         if (samples.isEmpty()) {
-            error("No audio found on the timeline")
+            error("Timeline audio is silent")
+        }
+        if (extracted.peakAmplitude < AudioMixBuffer.MIN_AUDIBLE_PEAK_AMPLITUDE) {
+            Log.d(TAG, "Failing fast on silent timeline audio (peak=${extracted.peakAmplitude})")
+            error("Timeline audio is silent")
         }
 
         coroutineContext.ensureActive()
 
-        // Stage 2: Split silence gaps (if enabled) while reusing one native Whisper context
-        val chunks = if (preferences.skipSilenceGaps) {
+        // Stage 2: Split silence gaps unless musicMode is enabled (continuous music energy)
+        val chunks = if (preferences.skipSilenceGaps && !musicMode) {
             SilenceSplitter.splitSpeechChunks(samples)
         } else {
             listOf(SpeechChunk(0, samples.size))
         }
         if (chunks.isEmpty()) {
-            return@withContext emptyList()
+            return@withContext LyricsGenerationResult(
+                cues = emptyList(),
+                hadRawNonSpeechOutput = false,
+                peakAmplitude = extracted.peakAmplitude,
+                videoTrackSamples = extracted.videoTrackSamples,
+                audioTrackSamples = extracted.audioTrackSamples,
+            )
         }
 
         val useDtw = useDtwOverride ?: preferences.useAccurateDtw
@@ -79,7 +129,8 @@ class OfflineLyricsGenerator(
         val fastCores = CpuTopology.recommendedThreadCount()
         val numThreads = numThreadsOverride ?: preferences.threadMode.resolveThreads(fastCores)
 
-        onProgress(LyricsGenerationProgress.Transcribing(0f))
+        // Stage 3: Load Whisper model once
+        onProgress(LyricsGenerationProgress.LoadingModel)
         WhisperNative.resetCancel()
         val contextPtr = WhisperNative.initContext(
             modelPath = modelFile.absolutePath,
@@ -90,9 +141,12 @@ class OfflineLyricsGenerator(
             error("Failed to initialize Whisper model (${modelFile.name})")
         }
 
+        // Stage 4: Transcribe chunks with real progress callbacks
+        onProgress(LyricsGenerationProgress.Transcribing(0f))
         val totalChunkSamples = chunks.sumOf { it.sampleCount.toLong() }.coerceAtLeast(1L)
         var completedSamples = 0L
         val accumulatedCues = mutableListOf<LyricCue>()
+        var sawRawSegment = false
 
         try {
             for (chunk in chunks) {
@@ -112,6 +166,7 @@ class OfflineLyricsGenerator(
                     samples = chunkSamples,
                     language = languageCode,
                     numThreads = numThreads,
+                    musicMode = musicMode,
                     callback = object : WhisperCallback {
                         override fun onProgress(progressPercent: Int) {
                             val chunkFrac = progressPercent.coerceIn(0, 100) / 100.0
@@ -122,6 +177,7 @@ class OfflineLyricsGenerator(
                         }
 
                         override fun onSegment(segment: RawWhisperSegment) {
+                            sawRawSegment = true
                             streamedChunkSegments += segment
                             val chunkCues = SilenceSplitter.shiftCuesByOffset(
                                 cues = WhisperWordGrouper.groupSegments(streamedChunkSegments.toList()),
@@ -134,6 +190,9 @@ class OfflineLyricsGenerator(
                 )
                 coroutineContext.ensureActive()
 
+                if (rawSegments.isNotEmpty()) {
+                    sawRawSegment = true
+                }
                 val finalizedChunkCues = SilenceSplitter.shiftCuesByOffset(
                     cues = WhisperWordGrouper.groupSegments(rawSegments.toList()),
                     offsetUs = chunkOffsetUs,
@@ -146,7 +205,14 @@ class OfflineLyricsGenerator(
                     ),
                 )
             }
-            reindexCues(accumulatedCues)
+            val finalCues = reindexCues(accumulatedCues)
+            LyricsGenerationResult(
+                cues = finalCues,
+                hadRawNonSpeechOutput = sawRawSegment && finalCues.isEmpty(),
+                peakAmplitude = extracted.peakAmplitude,
+                videoTrackSamples = extracted.videoTrackSamples,
+                audioTrackSamples = extracted.audioTrackSamples,
+            )
         } catch (ce: CancellationException) {
             WhisperNative.cancel()
             throw ce
@@ -161,4 +227,8 @@ class OfflineLyricsGenerator(
 
     private fun reindexCues(cues: List<LyricCue>): List<LyricCue> =
         cues.mapIndexed { index, cue -> cue.copy(id = "whisper-${index + 1}") }
+
+    companion object {
+        private const val TAG = "OfflineLyricsGenerator"
+    }
 }

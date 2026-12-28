@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Log
 import android.webkit.MimeTypeMap
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +20,7 @@ import java.io.FileOutputStream
  * Android Photo Picker), copies the media file into app-private project storage.
  */
 object MediaUriHelper {
+    private const val TAG = "MediaUriHelper"
     private const val PROJECTS_DIR_NAME = "projects"
     private const val MEDIA_DIR_NAME = "media"
 
@@ -108,13 +110,18 @@ object MediaUriHelper {
         val ext = resolveExtension(context, sourceUri) ?: fallbackExt
         val mediaDir = File(context.filesDir, "$PROJECTS_DIR_NAME/$projectId/$MEDIA_DIR_NAME")
         if (!mediaDir.exists() && !mediaDir.mkdirs()) {
+            Log.w(TAG, "Failed to create media dir: ${mediaDir.absolutePath}")
             return@withContext null
         }
         val destFile = File(mediaDir, "$fileBaseName.$ext")
         val tempFile = File(mediaDir, "$fileBaseName.$ext.tmp")
 
         return@withContext try {
-            val input = context.contentResolver.openInputStream(sourceUri) ?: return@withContext null
+            val input = context.contentResolver.openInputStream(sourceUri)
+            if (input == null) {
+                Log.w(TAG, "openInputStream returned null for $sourceUri")
+                return@withContext null
+            }
             input.use { src ->
                 FileOutputStream(tempFile).use { dst ->
                     src.copyTo(dst)
@@ -126,10 +133,12 @@ object MediaUriHelper {
             if (tempFile.renameTo(destFile)) {
                 Uri.fromFile(destFile)
             } else {
+                Log.w(TAG, "Failed to rename ${tempFile.absolutePath} -> ${destFile.absolutePath}")
                 tempFile.delete()
                 null
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to copy picked media $sourceUri: ${e.message}", e)
             tempFile.delete()
             null
         }

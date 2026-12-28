@@ -34,18 +34,25 @@ object OverlayLayerResolver {
     /**
      * Computes a deterministic signature for the current frame's active image overlays
      * so identical consecutive frames skip Canvas redraws and GPU texture re-uploads.
+     *
+     * [imageBitmapTokens] maps `sourceUri -> non-zero token` when decoded (`0` when missing),
+     * preventing an unloaded frame from poisoning the cache signature.
      */
     fun computeOverlayFrameSignature(
         activeImages: List<ImageOverlay>,
+        imageBitmapTokens: Map<String, Int> = emptyMap(),
     ): String {
         if (activeImages.isEmpty()) return ""
-        val sb = StringBuilder(activeImages.size * 64)
+        val sb = StringBuilder(activeImages.size * 72)
         for (i in activeImages.indices) {
             val img = activeImages[i]
+            val token = imageBitmapTokens[img.sourceUri] ?: 0
             if (i > 0) sb.append('|')
             sb.append(img.id)
                 .append(':')
                 .append(img.sourceUri)
+                .append(":tok=")
+                .append(token)
                 .append(':')
                 .append(img.zIndex)
                 .append(':')

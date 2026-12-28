@@ -1,6 +1,7 @@
 package com.yourorg.appname.feature.editor
 
 import com.yourorg.appname.core.engine.ExportPreset
+import com.yourorg.appname.core.lyrics.AudioTranscriptionSource
 import com.yourorg.appname.core.lyrics.InstalledWhisperModel
 import com.yourorg.appname.core.lyrics.WhisperModelTier
 import com.yourorg.appname.core.model.LyricCue
@@ -13,6 +14,7 @@ sealed interface LyricGenerationState {
     data object Idle : LyricGenerationState
     data class DownloadingModel(val progress: Float) : LyricGenerationState
     data class ExtractingAudio(val progress: Float) : LyricGenerationState
+    data object LoadingModel : LyricGenerationState
     data class Transcribing(val progress: Float) : LyricGenerationState
     data class Error(val message: String) : LyricGenerationState
 }
@@ -41,6 +43,8 @@ data class EditorUiState(
     val recommendedModelTier: WhisperModelTier = WhisperModelTier.SMALL_Q5_1,
     val downloadingTier: WhisperModelTier? = null,
     val selectedLanguageCode: String = "auto",
+    val selectedAudioSource: AudioTranscriptionSource = AudioTranscriptionSource.TIMELINE_MIX,
+    val musicModeEnabled: Boolean = false,
     val useDtwTiming: Boolean = false,
     val streamingLyricCues: List<LyricCue> = emptyList(),
     val availableFonts: List<FontSpec> = FontRegistry.builtInFonts(),

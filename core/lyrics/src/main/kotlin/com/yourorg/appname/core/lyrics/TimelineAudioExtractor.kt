@@ -1,23 +1,26 @@
 package com.yourorg.appname.core.lyrics
 
 import android.content.Context
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
+import android.os.SystemClock
+import android.util.Log
 import com.yourorg.appname.core.model.Project
-import com.yourorg.appname.core.model.VideoClip
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.coroutines.coroutineContext
 
 /**
- * Decodes edited timeline video clip audio directly into streamed 16kHz mono float
- * chunks (no giant intermediate raw-PCM byte buffer in memory).
+ * Decodes and mixes the edited timeline audio (main video clips + layered [Project.audioClips])
+ * directly into a 16kHz mono float buffer strictly bounded to [Project.totalDurationUs].
  */
 class TimelineAudioExtractor(
     private val context: Context,
@@ -25,47 +28,149 @@ class TimelineAudioExtractor(
 ) {
     suspend fun extractTimelineAudio(
         project: Project,
+        source: AudioTranscriptionSource = AudioTranscriptionSource.TIMELINE_MIX,
         onProgress: (Float) -> Unit = {},
-    ): FloatArray = withContext(ioDispatcher) {
-        val clips = project.videoClips
-        if (clips.isEmpty()) return@withContext FloatArray(0)
+    ): FloatArray = extractTimelineAudioResult(project, source, onProgress).samples
 
-        val clipChunks = ArrayList<FloatArray>(clips.size)
-        var totalSamples = 0
+    suspend fun extractTimelineAudioResult(
+        project: Project,
+        source: AudioTranscriptionSource = AudioTranscriptionSource.TIMELINE_MIX,
+        onProgress: (Float) -> Unit = {},
+    ): ExtractedAudioResult = withContext(ioDispatcher) {
+        val startedMs = SystemClock.elapsedRealtime()
+        val totalDurationUs = project.totalDurationUs
+        if (project.videoClips.isEmpty() || totalDurationUs <= 0L) {
+            return@withContext ExtractedAudioResult(
+                samples = FloatArray(0),
+                peakAmplitude = 0f,
+                videoTrackSamples = 0,
+                audioTrackSamples = 0,
+                decodeDurationMs = 0L,
+            )
+        }
 
-        clips.forEachIndexed { index, clip ->
-            coroutineContext.ensureActive()
-            val expectedSamples = AudioResampler.expectedSamplesForDurationUs(clip.trimmedDurationUs)
-            val chunk = if (clip.hasAudio && expectedSamples > 0) {
-                val decoded = runCatching { decodeClipAudioStreaming(clip, expectedSamples) }.getOrNull()
-                fitToLength(decoded ?: FloatArray(0), expectedSamples)
-            } else {
-                FloatArray(expectedSamples)
+        val includeVideo = source == AudioTranscriptionSource.TIMELINE_MIX ||
+            source == AudioTranscriptionSource.VIDEO_ONLY
+        val includeAudioLayers = source == AudioTranscriptionSource.TIMELINE_MIX ||
+            source == AudioTranscriptionSource.MUSIC_TRACKS_ONLY
+
+        val totalWork = (if (includeVideo) project.videoClips.size else 0) +
+            (if (includeAudioLayers) project.audioClips.size else 0)
+        val safeTotalWork = totalWork.coerceAtLeast(1)
+        var completedWork = 0
+
+        val mixBuffer = AudioMixBuffer.fromDurationUs(totalDurationUs)
+        var videoNonSilentSamples = 0
+        var audioNonSilentSamples = 0
+
+        // 1. Mix video clip audio tracks at their cumulative timeline positions
+        if (includeVideo) {
+            var timelineCursorUs = 0L
+            for (clip in project.videoClips) {
+                coroutineContext.ensureActive()
+                val clipDurationUs = clip.trimmedDurationUs
+                val expectedSamples = AudioResampler.expectedSamplesForDurationUs(clipDurationUs)
+                if (clip.hasAudio && clip.volume > AudioMixBuffer.MIN_AUDIBLE_GAIN && expectedSamples > 0) {
+                    val decoded = runCatching {
+                        decodeAudioRangeStreaming(
+                            sourceUri = clip.sourceUri,
+                            trimStartUs = clip.trimStartUs,
+                            trimEndUs = clip.trimEndUs,
+                            expectedSamples = expectedSamples,
+                        )
+                    }.onFailure { err ->
+                        Log.w(TAG, "Failed decoding video clip audio (${clip.sourceUri}): ${err.message}")
+                    }.getOrNull()
+
+                    if (decoded != null && decoded.isNotEmpty()) {
+                        videoNonSilentSamples += AudioMixBuffer.countNonSilentSamples(decoded)
+                        val startSample = AudioResampler.expectedSamplesForDurationUs(timelineCursorUs)
+                        mixBuffer.mixIn(decoded, startSample = startSample, gain = clip.volume)
+                    }
+                }
+                timelineCursorUs += clipDurationUs
+                completedWork++
+                onProgress(completedWork.toFloat() / safeTotalWork.toFloat())
             }
-            clipChunks += chunk
-            totalSamples += chunk.size
-            onProgress((index + 1).toFloat() / clips.size.toFloat())
         }
 
-        val merged = FloatArray(totalSamples)
-        var offset = 0
-        for (chunk in clipChunks) {
-            chunk.copyInto(merged, destinationOffset = offset)
-            offset += chunk.size
+        // 2. Mix layered AudioClips (bounded strictly to totalDurationUs, scaled by clip.volume)
+        if (includeAudioLayers) {
+            for (audioClip in project.audioClips) {
+                coroutineContext.ensureActive()
+                if (
+                    audioClip.volume > AudioMixBuffer.MIN_AUDIBLE_GAIN &&
+                    audioClip.timelineStartUs < totalDurationUs
+                ) {
+                    val remainingUs = (totalDurationUs - audioClip.timelineStartUs).coerceAtLeast(0L)
+                    val effectiveDurationUs = minOf(audioClip.trimmedDurationUs, remainingUs)
+                    val expectedSamples = AudioResampler.expectedSamplesForDurationUs(effectiveDurationUs)
+                    if (effectiveDurationUs > 0L && expectedSamples > 0) {
+                        val trimStartUs = audioClip.trimStartUs.coerceAtLeast(0L)
+                        val effectiveEndUs = trimStartUs + effectiveDurationUs
+                        val decoded = runCatching {
+                            decodeAudioRangeStreaming(
+                                sourceUri = audioClip.sourceUri,
+                                trimStartUs = trimStartUs,
+                                trimEndUs = effectiveEndUs,
+                                expectedSamples = expectedSamples,
+                            )
+                        }.onFailure { err ->
+                            Log.w(TAG, "Failed decoding audio layer (${audioClip.sourceUri}): ${err.message}")
+                        }.getOrNull()
+
+                        if (decoded != null && decoded.isNotEmpty()) {
+                            audioNonSilentSamples += AudioMixBuffer.countNonSilentSamples(decoded)
+                            val startSample = AudioResampler.expectedSamplesForDurationUs(audioClip.timelineStartUs)
+                            mixBuffer.mixIn(decoded, startSample = startSample, gain = audioClip.volume)
+                        }
+                    }
+                }
+                completedWork++
+                onProgress(completedWork.toFloat() / safeTotalWork.toFloat())
+            }
         }
-        merged
+
+        val finalSamples = mixBuffer.buildClamped()
+        val peak = AudioMixBuffer.computePeakAmplitude(finalSamples)
+        val elapsedMs = SystemClock.elapsedRealtime() - startedMs
+        Log.d(
+            TAG,
+            "Extracted source=$source samples=${finalSamples.size} peak=$peak " +
+                "videoNonSilent=$videoNonSilentSamples audioNonSilent=$audioNonSilentSamples " +
+                "decodeMs=$elapsedMs",
+        )
+        ExtractedAudioResult(
+            samples = finalSamples,
+            peakAmplitude = peak,
+            videoTrackSamples = videoNonSilentSamples,
+            audioTrackSamples = audioNonSilentSamples,
+            decodeDurationMs = elapsedMs,
+        )
     }
 
-    private suspend fun decodeClipAudioStreaming(
-        clip: VideoClip,
+    private suspend fun decodeAudioRangeStreaming(
+        sourceUri: String,
+        trimStartUs: Long,
+        trimEndUs: Long,
         expectedSamples: Int,
     ): FloatArray {
-        val uri = Uri.parse(clip.sourceUri)
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
 
         return try {
-            extractor.setDataSource(context, uri, null)
+            val localFile = when {
+                sourceUri.startsWith("file://", ignoreCase = true) ->
+                    runCatching { Uri.parse(sourceUri).path }.getOrNull()?.let { File(it) }
+                sourceUri.startsWith("/") -> File(sourceUri)
+                else -> null
+            }
+            if (localFile != null && localFile.exists()) {
+                extractor.setDataSource(localFile.absolutePath)
+            } else {
+                extractor.setDataSource(context, Uri.parse(sourceUri), null)
+            }
+
             val audioTrackIndex = findAudioTrack(extractor) ?: return FloatArray(0)
             extractor.selectTrack(audioTrackIndex)
 
@@ -73,10 +178,11 @@ class TimelineAudioExtractor(
             val mime = format.getString(MediaFormat.KEY_MIME) ?: return FloatArray(0)
             var sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             var channelCount = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
 
-            val trimStartUs = clip.trimStartUs.coerceAtLeast(0L)
-            val trimEndUs = clip.trimEndUs.coerceAtLeast(trimStartUs)
-            extractor.seekTo(trimStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            val safeStartUs = trimStartUs.coerceAtLeast(0L)
+            val safeEndUs = trimEndUs.coerceAtLeast(safeStartUs)
+            extractor.seekTo(safeStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
 
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(format, null, null, 0)
@@ -98,7 +204,7 @@ class TimelineAudioExtractor(
                         val inputBuffer: ByteBuffer = codec.getInputBuffer(inputIndex) ?: continue
                         val sampleSize = extractor.readSampleData(inputBuffer, 0)
                         val sampleTimeUs = extractor.sampleTime
-                        if (sampleSize < 0 || (sampleTimeUs > trimEndUs && trimEndUs > trimStartUs)) {
+                        if (sampleSize < 0 || (safeEndUs > safeStartUs && sampleTimeUs >= safeEndUs)) {
                             codec.queueInputBuffer(
                                 inputIndex,
                                 0,
@@ -124,35 +230,45 @@ class TimelineAudioExtractor(
                         if (outFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                             channelCount = outFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                         }
+                        if (outFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            pcmEncoding = outFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                        }
+                        Log.d(
+                            TAG,
+                            "Decoder output format changed: rate=$sampleRate ch=$channelCount enc=$pcmEncoding",
+                        )
                     }
 
                     outputIndex >= 0 -> {
+                        val isEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                        val ptsUs = bufferInfo.presentationTimeUs
+
+                        if (safeEndUs > safeStartUs && ptsUs >= safeEndUs && bufferInfo.size > 0) {
+                            codec.releaseOutputBuffer(outputIndex, false)
+                            outputDone = true
+                            break
+                        }
+
                         val outputBuffer = codec.getOutputBuffer(outputIndex)
-                        if (
-                            outputBuffer != null &&
-                            bufferInfo.size > 0 &&
-                            bufferInfo.presentationTimeUs >= trimStartUs
-                        ) {
+                        if (outputBuffer != null && bufferInfo.size > 0 && ptsUs >= safeStartUs) {
                             outputBuffer.position(bufferInfo.offset)
                             outputBuffer.limit(bufferInfo.offset + bufferInfo.size)
-                            val shortCount = bufferInfo.size / 2
-                            if (shortCount > 0) {
-                                if (reusablePcm.size < shortCount) {
-                                    reusablePcm = ShortArray(shortCount)
-                                }
-                                outputBuffer
-                                    .slice()
-                                    .order(ByteOrder.LITTLE_ENDIAN)
-                                    .asShortBuffer()
-                                    .get(reusablePcm, 0, shortCount)
-
-                                val chunkPcm = if (shortCount == reusablePcm.size) {
-                                    reusablePcm
-                                } else {
-                                    reusablePcm.copyOfRange(0, shortCount)
+                            val chunkPcm = decodeBufferToPcm16(
+                                buffer = outputBuffer,
+                                byteCount = bufferInfo.size,
+                                pcmEncoding = pcmEncoding,
+                                reusablePcm = reusablePcm,
+                            )
+                            if (chunkPcm != null) {
+                                if (chunkPcm.second.size > reusablePcm.size) {
+                                    reusablePcm = chunkPcm.second
                                 }
                                 val resampled = AudioResampler.mixToMonoAndResample16k(
-                                    pcm16 = chunkPcm,
+                                    pcm16 = if (chunkPcm.first == chunkPcm.second.size) {
+                                        chunkPcm.second
+                                    } else {
+                                        chunkPcm.second.copyOfRange(0, chunkPcm.first)
+                                    },
                                     sampleRate = sampleRate,
                                     channelCount = channelCount,
                                 )
@@ -169,7 +285,7 @@ class TimelineAudioExtractor(
                             }
                         }
                         codec.releaseOutputBuffer(outputIndex, false)
-                        if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                        if (isEos) {
                             outputDone = true
                         }
                     }
@@ -184,6 +300,36 @@ class TimelineAudioExtractor(
         }
     }
 
+    private fun decodeBufferToPcm16(
+        buffer: ByteBuffer,
+        byteCount: Int,
+        pcmEncoding: Int,
+        reusablePcm: ShortArray,
+    ): Pair<Int, ShortArray>? {
+        val slice = buffer.slice().order(ByteOrder.LITTLE_ENDIAN)
+        return when (pcmEncoding) {
+            AudioFormat.ENCODING_PCM_FLOAT -> {
+                val sampleCount = byteCount / 4
+                if (sampleCount <= 0) return null
+                val out = if (reusablePcm.size >= sampleCount) reusablePcm else ShortArray(sampleCount)
+                val fb = slice.asFloatBuffer()
+                for (i in 0 until sampleCount) {
+                    val v = fb.get(i).coerceIn(-1f, 1f)
+                    out[i] = (v * 32767f).toInt().toShort()
+                }
+                sampleCount to out
+            }
+
+            else -> {
+                val shortCount = byteCount / 2
+                if (shortCount <= 0) return null
+                val out = if (reusablePcm.size >= shortCount) reusablePcm else ShortArray(shortCount)
+                slice.asShortBuffer().get(out, 0, shortCount)
+                shortCount to out
+            }
+        }
+    }
+
     private fun findAudioTrack(extractor: MediaExtractor): Int? {
         for (i in 0 until extractor.trackCount) {
             val format = extractor.getTrackFormat(i)
@@ -193,19 +339,8 @@ class TimelineAudioExtractor(
         return null
     }
 
-    private fun fitToLength(samples: FloatArray, targetLength: Int): FloatArray {
-        if (samples.size == targetLength) return samples
-        val fitted = FloatArray(targetLength)
-        samples.copyInto(
-            destination = fitted,
-            destinationOffset = 0,
-            startIndex = 0,
-            endIndex = minOf(samples.size, targetLength),
-        )
-        return fitted
-    }
-
     companion object {
+        private const val TAG = "TimelineAudioExtractor"
         private const val TIMEOUT_US = 10_000L
     }
 }

@@ -45,7 +45,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,9 +60,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.yourorg.appname.core.lyrics.AudioTranscriptionSource
 import com.yourorg.appname.core.lyrics.InstalledWhisperModel
 import com.yourorg.appname.core.lyrics.WhisperModelTier
 import com.yourorg.appname.core.model.LyricCue
+import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -91,11 +95,16 @@ fun LyricsDrawer(
     recommendedModelTier: WhisperModelTier,
     downloadingTier: WhisperModelTier?,
     selectedLanguageCode: String,
+    selectedAudioSource: AudioTranscriptionSource,
+    musicModeEnabled: Boolean,
+    hasAudioClips: Boolean,
     useDtwTiming: Boolean,
     generationState: LyricGenerationState,
     lyricCues: List<LyricCue>,
     streamingCues: List<LyricCue>,
     onSelectLanguage: (String) -> Unit,
+    onSelectAudioSource: (AudioTranscriptionSource) -> Unit,
+    onToggleMusicMode: () -> Unit,
     onToggleUseDtw: () -> Unit,
     onSelectActiveModel: (String) -> Unit,
     onDownloadTier: (WhisperModelTier) -> Unit,
@@ -120,6 +129,11 @@ fun LyricsDrawer(
             .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
         // Header row: Clear | Auto-Lyrics | Done
+        val isBusy = generationState is LyricGenerationState.DownloadingModel ||
+            generationState is LyricGenerationState.ExtractingAudio ||
+            generationState is LyricGenerationState.LoadingModel ||
+            generationState is LyricGenerationState.Transcribing
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -127,7 +141,7 @@ fun LyricsDrawer(
         ) {
             TextButton(
                 onClick = onClearAll,
-                enabled = lyricCues.isNotEmpty() && generationState !is LyricGenerationState.Transcribing,
+                enabled = lyricCues.isNotEmpty() && !isBusy,
             ) {
                 Text(
                     text = "Clear",
@@ -153,12 +167,18 @@ fun LyricsDrawer(
             }
         }
 
-        // Active progress banner (downloading / extracting / transcribing)
-        val isBusy = generationState is LyricGenerationState.DownloadingModel ||
-            generationState is LyricGenerationState.ExtractingAudio ||
-            generationState is LyricGenerationState.Transcribing
-
+        // Active progress banner (downloading / extracting / loading / transcribing)
         if (isBusy) {
+            var elapsedSeconds by remember(generationState::class) { mutableIntStateOf(0) }
+            LaunchedEffect(generationState is LyricGenerationState.Transcribing) {
+                if (generationState is LyricGenerationState.Transcribing) {
+                    while (true) {
+                        delay(1_000L)
+                        elapsedSeconds++
+                    }
+                }
+            }
+
             val (stageLabel, progress) = when (generationState) {
                 is LyricGenerationState.DownloadingModel ->
                     if (downloadingTier != null) {
@@ -168,10 +188,20 @@ fun LyricsDrawer(
                     }
 
                 is LyricGenerationState.ExtractingAudio ->
-                    "Extracting timeline audio..." to generationState.progress * 0.2f
+                    "Extracting & mixing audio..." to (generationState.progress * 0.2f)
 
-                is LyricGenerationState.Transcribing ->
-                    "Transcribing offline..." to (0.2f + generationState.progress * 0.8f)
+                LyricGenerationState.LoadingModel ->
+                    "Loading Whisper model..." to 0.2f
+
+                is LyricGenerationState.Transcribing -> {
+                    val pct = (20f + generationState.progress * 80f).roundToInt()
+                    val label = if (generationState.progress <= 0.001f && elapsedSeconds > 0) {
+                        "Transcribing lyrics... (${elapsedSeconds}s)"
+                    } else {
+                        "Transcribing lyrics... $pct%"
+                    }
+                    label to (0.2f + generationState.progress * 0.8f)
+                }
 
                 LyricGenerationState.Idle,
                 is LyricGenerationState.Error,
@@ -190,7 +220,7 @@ fun LyricsDrawer(
                 ) {
                     Text(stageLabel, color = LyricsTextPrimary, fontSize = 13.sp)
                     Text(
-                        "${(progress * 100f).roundToInt()}%",
+                        text = "${(progress * 100f).roundToInt()}%",
                         color = LyricsAccent,
                         fontSize = 13.sp,
                         fontFamily = FontFamily.Monospace,
@@ -464,6 +494,45 @@ fun LyricsDrawer(
                             selectedBorderColor = LyricsAccent,
                         ),
                     )
+                }
+                FilterChip(
+                    selected = musicModeEnabled,
+                    onClick = onToggleMusicMode,
+                    label = { Text("Singing / Music", fontSize = 11.sp) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = LyricsSurface,
+                        labelColor = LyricsTextMuted,
+                        selectedContainerColor = LyricsAccent.copy(alpha = 0.18f),
+                        selectedLabelColor = LyricsAccent,
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = musicModeEnabled,
+                        borderColor = LyricsBorder,
+                        selectedBorderColor = LyricsAccent,
+                    ),
+                )
+                if (hasAudioClips) {
+                    AudioTranscriptionSource.entries.forEach { source ->
+                        val selected = source == selectedAudioSource
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onSelectAudioSource(source) },
+                            label = { Text(source.shortLabel, fontSize = 11.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = LyricsSurface,
+                                labelColor = LyricsTextMuted,
+                                selectedContainerColor = LyricsAccent.copy(alpha = 0.18f),
+                                selectedLabelColor = LyricsAccent,
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selected,
+                                borderColor = LyricsBorder,
+                                selectedBorderColor = LyricsAccent,
+                            ),
+                        )
+                    }
                 }
                 FilterChip(
                     selected = useDtwTiming,

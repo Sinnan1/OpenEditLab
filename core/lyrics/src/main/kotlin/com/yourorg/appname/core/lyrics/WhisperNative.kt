@@ -44,6 +44,7 @@ internal object WhisperNative {
         samples: FloatArray,
         language: String,
         numThreads: Int,
+        musicMode: Boolean,
         callback: WhisperCallback,
     ): Array<RawWhisperSegment>
 

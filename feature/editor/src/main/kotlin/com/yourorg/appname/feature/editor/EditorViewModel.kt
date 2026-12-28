@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.yourorg.appname.core.engine.ExportPreset
 import com.yourorg.appname.core.engine.MediaMetadataReader
 import com.yourorg.appname.core.engine.ProjectRepository
+import com.yourorg.appname.core.lyrics.AudioTranscriptionSource
 import com.yourorg.appname.core.lyrics.LyricsGenerationProgress
 import com.yourorg.appname.core.lyrics.OfflineLyricsGenerator
 import com.yourorg.appname.core.lyrics.WhisperModelTier
@@ -115,6 +116,7 @@ class EditorViewModel(
                             it.copy(
                                 isLoading = false,
                                 project = loaded,
+                                musicModeEnabled = loaded.audioClips.isNotEmpty(),
                                 canUndo = undoRedoStack.canUndo,
                                 canRedo = undoRedoStack.canRedo,
                             )
@@ -318,8 +320,16 @@ class EditorViewModel(
                 displayName = displayName?.takeIf { it.isNotBlank() } ?: metadata.displayName,
             )
             val updated = TimelineOperations.addAudioClip(latestProject, clip)
+            _uiState.update { it.copy(musicModeEnabled = true) }
             applyEdit(updated, selection = TimelineSelection.AudioClipSelection(audioId))
         }
+    }
+
+    fun onSlipAudioClipSource(clipId: String, newTrimStartUs: Long) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.slipAudioClipSource(current, clipId, newTrimStartUs)
+        if (updated == current) return
+        applyEdit(updated, selection = TimelineSelection.AudioClipSelection(clipId))
     }
 
     fun onMoveAudioClip(clipId: String, newTimelineStartUs: Long) {
@@ -634,6 +644,14 @@ class EditorViewModel(
         _uiState.update { it.copy(selectedLanguageCode = code) }
     }
 
+    fun onSelectAudioSource(source: AudioTranscriptionSource) {
+        _uiState.update { it.copy(selectedAudioSource = source) }
+    }
+
+    fun onToggleMusicMode() {
+        _uiState.update { it.copy(musicModeEnabled = !it.musicModeEnabled) }
+    }
+
     fun onToggleUseDtwTiming() {
         val next = !_uiState.value.useDtwTiming
         lyricsGenerator?.preferences?.useAccurateDtw = next
@@ -765,6 +783,8 @@ class EditorViewModel(
         }
 
         val languageCode = _uiState.value.selectedLanguageCode
+        val audioSource = _uiState.value.selectedAudioSource
+        val musicMode = _uiState.value.musicModeEnabled
         val useDtw = _uiState.value.useDtwTiming
         lyricsJob?.cancel()
         lyricsJob = viewModelScope.launch {
@@ -775,14 +795,19 @@ class EditorViewModel(
                 )
             }
             try {
-                val cues = generator.generateLyrics(
+                val result = generator.generateLyricsWithResult(
                     project = currentProject,
                     languageCode = languageCode,
+                    audioSource = audioSource,
+                    musicMode = musicMode,
                     useDtwOverride = useDtw,
                     onProgress = { progress ->
                         val mapped = when (progress) {
                             is LyricsGenerationProgress.ExtractingAudio ->
                                 LyricGenerationState.ExtractingAudio(progress.progress)
+
+                            LyricsGenerationProgress.LoadingModel ->
+                                LyricGenerationState.LoadingModel
 
                             is LyricsGenerationProgress.Transcribing ->
                                 LyricGenerationState.Transcribing(progress.progress)
@@ -793,16 +818,20 @@ class EditorViewModel(
                         _uiState.update { it.copy(streamingLyricCues = partial) }
                     },
                 )
-                onSetLyricCues(cues)
+                if (result.cues.isNotEmpty()) {
+                    onSetLyricCues(result.cues)
+                }
+                val message = when {
+                    result.cues.isNotEmpty() -> "Generated ${result.cues.size} lyric line(s)"
+                    result.hadRawNonSpeechOutput ->
+                        "Only instrumental music detected in this range — try shifting the audio start point to where vocals begin."
+                    else -> "No speech detected in timeline audio"
+                }
                 _uiState.update {
                     it.copy(
                         lyricGenerationState = LyricGenerationState.Idle,
                         streamingLyricCues = emptyList(),
-                        snackbarMessage = if (cues.isEmpty()) {
-                            "No speech detected"
-                        } else {
-                            "Generated ${cues.size} lyric line(s)"
-                        },
+                        snackbarMessage = message,
                     )
                 }
             } catch (_: CancellationException) {

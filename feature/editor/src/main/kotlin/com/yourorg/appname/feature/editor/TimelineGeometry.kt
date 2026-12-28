@@ -131,4 +131,31 @@ object TimelineGeometry {
             }
         }
     }
+
+    /**
+     * Timeline scrollable extent is bounded strictly by the main video track duration
+     * so long auxiliary audio tracks or overflowing overlays never push the playhead
+     * past the actual end of the composition.
+     */
+    fun computeTimelineBoundUs(videoTotalDurationUs: Long): Long =
+        videoTotalDurationUs.coerceAtLeast(0L)
+
+    /**
+     * Clips an auxiliary layer span `[startUs, endUs]` to `[0L, timelineDurationUs]` for
+     * timeline rendering matching `CompositionCompiler`'s duration clamping.
+     * Returns `null` if the span lies entirely outside the timeline bounds.
+     */
+    fun clampSpanToTimeline(
+        startUs: Long,
+        endUs: Long,
+        timelineDurationUs: Long,
+    ): Pair<Long, Long>? {
+        val safeBound = timelineDurationUs.coerceAtLeast(0L)
+        if (safeBound <= 0L) return null
+        if (startUs >= safeBound || endUs <= 0L) return null
+        val clampedStart = startUs.coerceIn(0L, safeBound)
+        val clampedEnd = endUs.coerceIn(clampedStart, safeBound)
+        if (clampedEnd <= clampedStart) return null
+        return clampedStart to clampedEnd
+    }
 }

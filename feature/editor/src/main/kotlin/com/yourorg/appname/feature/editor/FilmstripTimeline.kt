@@ -300,14 +300,10 @@ fun FilmstripTimeline(
         }
     }
 
-    val maxLayerEndUs = remember(effectiveTotalDurationUs, audioClips, imageOverlays, textOverlays, lyricCues) {
-        maxOf(
-            effectiveTotalDurationUs,
-            audioClips.maxOfOrNull { it.timelineEndUs } ?: 0L,
-            imageOverlays.maxOfOrNull { it.endUs } ?: 0L,
-            textOverlays.maxOfOrNull { it.endUs } ?: 0L,
-            lyricCues.maxOfOrNull { it.endUs } ?: 0L,
-        )
+    // Timeline extent is strictly bounded by the main video track duration so long
+    // audio tracks (e.g. 285s on an 11.6s video) never let the playhead scroll past the end.
+    val timelineBoundUs = remember(effectiveTotalDurationUs) {
+        TimelineGeometry.computeTimelineBoundUs(effectiveTotalDurationUs)
     }
 
     BoxWithConstraints(
@@ -360,16 +356,11 @@ fun FilmstripTimeline(
         val viewportWidthDp = maxWidth
         val halfViewportDp = viewportWidthDp / 2f
         val contentDurationWidthPx = max(
-            TimelineGeometry.timeUsToPx(effectiveTotalDurationUs, pxPerSec),
+            TimelineGeometry.timeUsToPx(timelineBoundUs, pxPerSec),
             1f,
         )
         val contentDurationWidthDp = with(density) { contentDurationWidthPx.toDp() }
-        val maxLayerWidthPx = max(
-            TimelineGeometry.timeUsToPx(maxLayerEndUs, pxPerSec),
-            contentDurationWidthPx,
-        )
-        val maxLayerWidthDp = with(density) { maxLayerWidthPx.toDp() }
-        val trackRowWidthDp = maxLayerWidthDp + 64.dp
+        val trackRowWidthDp = contentDurationWidthDp + 64.dp
 
         Box(
             modifier = Modifier
@@ -393,7 +384,7 @@ fun FilmstripTimeline(
 
                 // Top time ruler (24dp) — stays pinned above vertically scrolling layer lanes
                 TimelineRuler(
-                    totalDurationUs = max(maxLayerEndUs, 4_000_000L),
+                    totalDurationUs = if (timelineBoundUs > 0L) timelineBoundUs else 4_000_000L,
                     pxPerSec = pxPerSec,
                     minLabelSpacingPx = minLabelSpacingPx,
                     modifier = Modifier
@@ -524,9 +515,14 @@ fun FilmstripTimeline(
                         }
                         val displayStartUs = drag?.previewTrimStartUs ?: overlay.startUs
                         val displayEndUs = drag?.previewTrimEndUs ?: overlay.endUs
-                        val leftDp = with(density) { TimelineGeometry.timeUsToPx(displayStartUs, pxPerSec).toDp() }
+                        val clampedSpan = if (timelineBoundUs > 0L) {
+                            TimelineGeometry.clampSpanToTimeline(displayStartUs, displayEndUs, timelineBoundUs)
+                        } else {
+                            displayStartUs to displayEndUs
+                        } ?: return@forEach
+                        val leftDp = with(density) { TimelineGeometry.timeUsToPx(clampedSpan.first, pxPerSec).toDp() }
                         val widthDp = with(density) {
-                            TimelineGeometry.timeUsToPx((displayEndUs - displayStartUs).coerceAtLeast(0L), pxPerSec)
+                            TimelineGeometry.timeUsToPx((clampedSpan.second - clampedSpan.first).coerceAtLeast(0L), pxPerSec)
                                 .coerceAtLeast(28f).toDp()
                         }
                         val isSelected = overlay.id == selectedImageOverlayId
@@ -618,9 +614,14 @@ fun FilmstripTimeline(
                         }
                         val displayStartUs = drag?.previewTrimStartUs ?: textOverlay.startUs
                         val displayEndUs = drag?.previewTrimEndUs ?: textOverlay.endUs
-                        val leftDp = with(density) { TimelineGeometry.timeUsToPx(displayStartUs, pxPerSec).toDp() }
+                        val clampedSpan = if (timelineBoundUs > 0L) {
+                            TimelineGeometry.clampSpanToTimeline(displayStartUs, displayEndUs, timelineBoundUs)
+                        } else {
+                            displayStartUs to displayEndUs
+                        } ?: return@forEach
+                        val leftDp = with(density) { TimelineGeometry.timeUsToPx(clampedSpan.first, pxPerSec).toDp() }
                         val widthDp = with(density) {
-                            TimelineGeometry.timeUsToPx((displayEndUs - displayStartUs).coerceAtLeast(0L), pxPerSec)
+                            TimelineGeometry.timeUsToPx((clampedSpan.second - clampedSpan.first).coerceAtLeast(0L), pxPerSec)
                                 .coerceAtLeast(28f).toDp()
                         }
                         val isSelected = textOverlay.id == selectedTextOverlayId
@@ -713,11 +714,16 @@ fun FilmstripTimeline(
                                 .height(LYRIC_LANE_HEIGHT),
                         ) {
                             lyricCues.forEach { cue ->
+                                val clampedCue = if (timelineBoundUs > 0L) {
+                                    TimelineGeometry.clampSpanToTimeline(cue.startUs, cue.endUs, timelineBoundUs)
+                                } else {
+                                    cue.startUs.coerceAtLeast(0L) to cue.endUs.coerceAtLeast(0L)
+                                } ?: return@forEach
                                 val leftDp = with(density) {
-                                    TimelineGeometry.timeUsToPx(cue.startUs.coerceAtLeast(0L), pxPerSec).toDp()
+                                    TimelineGeometry.timeUsToPx(clampedCue.first, pxPerSec).toDp()
                                 }
                                 val widthDp = with(density) {
-                                    TimelineGeometry.timeUsToPx((cue.endUs - cue.startUs).coerceAtLeast(0L), pxPerSec)
+                                    TimelineGeometry.timeUsToPx((clampedCue.second - clampedCue.first).coerceAtLeast(0L), pxPerSec)
                                         .coerceAtLeast(24f).toDp()
                                 }
                                 Row(
@@ -759,11 +765,21 @@ fun FilmstripTimeline(
                                 val displayTrimStartUs = drag?.previewTrimStartUs ?: audioClip.trimStartUs
                                 val displayTrimEndUs = drag?.previewTrimEndUs ?: audioClip.trimEndUs
                                 val displayDurationUs = (displayTrimEndUs - displayTrimStartUs).coerceAtLeast(0L)
+                                val clampedAudio = if (timelineBoundUs > 0L) {
+                                    TimelineGeometry.clampSpanToTimeline(
+                                        displayTimelineStartUs,
+                                        displayTimelineStartUs + displayDurationUs,
+                                        timelineBoundUs,
+                                    )
+                                } else {
+                                    displayTimelineStartUs to (displayTimelineStartUs + displayDurationUs)
+                                } ?: return@forEach
+                                val visibleDurationUs = (clampedAudio.second - clampedAudio.first).coerceAtLeast(0L)
                                 val leftDp = with(density) {
-                                    TimelineGeometry.timeUsToPx(displayTimelineStartUs, pxPerSec).toDp()
+                                    TimelineGeometry.timeUsToPx(clampedAudio.first, pxPerSec).toDp()
                                 }
                                 val widthDp = with(density) {
-                                    TimelineGeometry.timeUsToPx(displayDurationUs, pxPerSec)
+                                    TimelineGeometry.timeUsToPx(visibleDurationUs, pxPerSec)
                                         .coerceAtLeast(28f).toDp()
                                 }
                                 val isSelected = audioClip.id == selectedAudioClipId

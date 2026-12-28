@@ -58,4 +58,58 @@ class WhisperWordGrouperTest {
         assertEquals(600_000L, cues.single().words.single().startUs)
         assertEquals(1_100_000L, cues.single().words.single().endUs)
     }
+
+    @Test
+    fun stripsNonSpeechMarkersAndDropsEmptyCues() {
+        val segments = listOf(
+            // Single token [BLANK_AUDIO]
+            RawWhisperSegment(
+                startUs = 0L,
+                endUs = 2_000_000L,
+                text = "[BLANK_AUDIO]",
+                tokens = listOf(
+                    RawWhisperToken(text = " [BLANK_AUDIO]", t0Us = 0L, t1Us = 1_000_000L, tDtwUs = -1L, isSpecial = false),
+                ),
+            ),
+            // Split BPE tokens forming [BLANK_AUDIO]
+            RawWhisperSegment(
+                startUs = 2_000_000L,
+                endUs = 4_000_000L,
+                text = " [BLANK_AUDIO]",
+                tokens = listOf(
+                    RawWhisperToken(text = " [", t0Us = 2_000_000L, t1Us = 2_100_000L, tDtwUs = -1L, isSpecial = false),
+                    RawWhisperToken(text = "BL", t0Us = 2_100_000L, t1Us = 2_200_000L, tDtwUs = -1L, isSpecial = false),
+                    RawWhisperToken(text = "ANK", t0Us = 2_200_000L, t1Us = 2_300_000L, tDtwUs = -1L, isSpecial = false),
+                    RawWhisperToken(text = "_", t0Us = 2_300_000L, t1Us = 2_400_000L, tDtwUs = -1L, isSpecial = false),
+                    RawWhisperToken(text = "AUDIO", t0Us = 2_400_000L, t1Us = 2_500_000L, tDtwUs = -1L, isSpecial = false),
+                    RawWhisperToken(text = "]", t0Us = 2_500_000L, t1Us = 2_600_000L, tDtwUs = -1L, isSpecial = false),
+                ),
+            ),
+            // Parenthesized (silence) and [MUSIC] with no tokens
+            RawWhisperSegment(
+                startUs = 4_000_000L,
+                endUs = 5_000_000L,
+                text = "(silence) [MUSIC]",
+                tokens = emptyList(),
+            ),
+            // Mixed marker + real speech must preserve real speech only
+            RawWhisperSegment(
+                startUs = 5_000_000L,
+                endUs = 7_000_000L,
+                text = "[MUSIC] Singing out loud (applause)",
+                tokens = listOf(
+                    RawWhisperToken(text = " [MUSIC]", t0Us = 5_000_000L, t1Us = 5_200_000L, tDtwUs = -1L, isSpecial = false),
+                    RawWhisperToken(text = " Singing", t0Us = 5_300_000L, t1Us = 5_800_000L, tDtwUs = -1L, isSpecial = false),
+                    RawWhisperToken(text = " out", t0Us = 5_800_000L, t1Us = 6_100_000L, tDtwUs = -1L, isSpecial = false),
+                    RawWhisperToken(text = " loud", t0Us = 6_100_000L, t1Us = 6_700_000L, tDtwUs = -1L, isSpecial = false),
+                    RawWhisperToken(text = " (applause)", t0Us = 6_700_000L, t1Us = 7_000_000L, tDtwUs = -1L, isSpecial = false),
+                ),
+            ),
+        )
+
+        val cues = WhisperWordGrouper.groupSegments(segments)
+        assertEquals(1, cues.size)
+        assertEquals("Singing out loud", cues.single().text)
+        assertEquals(listOf("Singing", "out", "loud"), cues.single().words.map { it.text })
+    }
 }

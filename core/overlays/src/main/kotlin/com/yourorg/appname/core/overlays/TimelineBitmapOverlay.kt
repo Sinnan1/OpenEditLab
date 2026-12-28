@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.util.Log
 import android.text.Layout
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -93,10 +94,14 @@ open class TimelineBitmapOverlay(
 ) : BitmapOverlay() {
 
     private var emptyBitmap: Bitmap? = null
-    private var canvasBitmap: Bitmap? = null
-    private var canvas: Canvas? = null
+    // Ping-pong pair guarantees each redraw yields a distinct Bitmap reference so Media3 1.11.2
+    // BitmapOverlay.getTextureId() always re-uploads to OpenGL without per-frame allocations.
+    private val canvasBitmaps = arrayOfNulls<Bitmap>(2)
+    private val canvases = arrayOfNulls<Canvas>(2)
+    private var activeBufferIndex: Int = 0
     private var lastSignature: String? = null
     private var lastSizeKey: Long = 0L
+    private val loggedMissingUris = HashSet<String>()
 
     private val drawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -148,9 +153,44 @@ open class TimelineBitmapOverlay(
         val width = canvasWidth.coerceAtLeast(1)
         val height = canvasHeight.coerceAtLeast(1)
         val sizeKey = (width.toLong() shl 32) or (height.toLong() and 0xFFFFFFFFL)
+
+        // Resolve/decode active image bitmaps BEFORE computing signature so unloaded images
+        // never poison lastSignature with an empty cached frame.
+        val resolvedBitmaps = if (activeImages.isNotEmpty()) {
+            HashMap<String, Bitmap>(activeImages.size)
+        } else {
+            emptyMap()
+        }
+        val imageTokens = if (activeImages.isNotEmpty()) {
+            HashMap<String, Int>(activeImages.size)
+        } else {
+            emptyMap()
+        }
+        var hadMissingImage = false
+        if (activeImages.isNotEmpty()) {
+            val mutableBitmaps = resolvedBitmaps as MutableMap<String, Bitmap>
+            val mutableTokens = imageTokens as MutableMap<String, Int>
+            for (overlay in activeImages) {
+                val uri = overlay.sourceUri
+                if (mutableTokens.containsKey(uri)) continue
+                val bmp = bitmapCache.getOrDecode(uri)
+                if (bmp != null && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
+                    mutableBitmaps[uri] = bmp
+                    mutableTokens[uri] = OverlayBitmapCache.computeBitmapToken(bmp)
+                    loggedMissingUris.remove(uri)
+                } else {
+                    mutableTokens[uri] = 0
+                    hadMissingImage = true
+                    if (loggedMissingUris.add(uri)) {
+                        Log.w(TAG, "Overlay image could not be decoded for frame: $uri")
+                    }
+                }
+            }
+        }
+
         val signature = buildString {
             append(width).append('x').append(height).append('#')
-            append(OverlayLayerResolver.computeOverlayFrameSignature(activeImages))
+            append(OverlayLayerResolver.computeOverlayFrameSignature(activeImages, imageTokens))
             val textLyricSig = TextAndLyricResolver.computeTextAndLyricSignature(
                 activeTexts = activeTexts,
                 activeLyric = activeLyric,
@@ -165,17 +205,25 @@ open class TimelineBitmapOverlay(
             }
         }
 
-        val existing = canvasBitmap
-        if (existing != null && !existing.isRecycled && sizeKey == lastSizeKey && signature == lastSignature) {
+        val existing = canvasBitmaps[activeBufferIndex]
+        if (!hadMissingImage &&
+            existing != null &&
+            !existing.isRecycled &&
+            sizeKey == lastSizeKey &&
+            signature == lastSignature
+        ) {
             return existing
         }
 
-        val target = obtainCanvasBitmap(width, height, sizeKey)
+        // Switch to the alternate buffer so BitmapOverlay.getTextureId() sees a new Bitmap reference
+        // and is guaranteed to call GlUtil.setTexture() even on devices with quirky generationId behavior.
+        val nextIndex = 1 - activeBufferIndex
+        val (target, targetCanvas) = obtainCanvasBuffer(nextIndex, width, height, sizeKey)
         target.eraseColor(Color.TRANSPARENT)
-        val targetCanvas = canvas ?: Canvas(target).also { canvas = it }
 
         for (overlay in activeImages) {
-            drawImageOverlay(targetCanvas, width, height, overlay)
+            val bitmap = resolvedBitmaps[overlay.sourceUri] ?: continue
+            drawImageOverlay(targetCanvas, width, height, overlay, bitmap)
         }
         for (activeText in activeTexts) {
             drawTextOverlay(targetCanvas, width, height, activeText)
@@ -185,7 +233,8 @@ open class TimelineBitmapOverlay(
         }
         renderAdditionalLayers(targetCanvas, width, height, presentationTimeUs)
 
-        lastSignature = signature
+        activeBufferIndex = nextIndex
+        lastSignature = if (hadMissingImage) null else signature
         lastSizeKey = sizeKey
         return target
     }
@@ -209,8 +258,8 @@ open class TimelineBitmapOverlay(
         width: Int,
         height: Int,
         overlay: ImageOverlay,
+        bitmap: Bitmap,
     ) {
-        val bitmap = bitmapCache.getOrDecode(overlay.sourceUri) ?: return
         if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return
 
         val drawWidth = width * overlay.scale.coerceIn(0.05f, 3.0f)
@@ -565,31 +614,47 @@ open class TimelineBitmapOverlay(
         }
     }
 
-    private fun obtainCanvasBitmap(width: Int, height: Int, sizeKey: Long): Bitmap {
-        val current = canvasBitmap
-        if (current != null && !current.isRecycled && lastSizeKey == sizeKey) {
-            return current
+    private fun obtainCanvasBuffer(
+        index: Int,
+        width: Int,
+        height: Int,
+        sizeKey: Long,
+    ): Pair<Bitmap, Canvas> {
+        if (lastSizeKey != sizeKey) {
+            for (i in canvasBitmaps.indices) {
+                canvases[i] = null
+                canvasBitmaps[i]?.let { if (!it.isRecycled) it.recycle() }
+                canvasBitmaps[i] = null
+            }
         }
-        if (current != null && !current.isRecycled) {
-            current.recycle()
+        val existingBitmap = canvasBitmaps[index]
+        val existingCanvas = canvases[index]
+        if (existingBitmap != null && !existingBitmap.isRecycled && existingCanvas != null) {
+            return existingBitmap to existingCanvas
         }
         val created = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        canvasBitmap = created
-        canvas = Canvas(created)
-        return created
+        val createdCanvas = Canvas(created)
+        canvasBitmaps[index] = created
+        canvases[index] = createdCanvas
+        return created to createdCanvas
     }
 
     override fun release() {
         super.release()
-        canvas = null
-        canvasBitmap?.let { if (!it.isRecycled) it.recycle() }
-        canvasBitmap = null
+        for (i in canvasBitmaps.indices) {
+            canvases[i] = null
+            canvasBitmaps[i]?.let { if (!it.isRecycled) it.recycle() }
+            canvasBitmaps[i] = null
+        }
         emptyBitmap?.let { if (!it.isRecycled) it.recycle() }
         emptyBitmap = null
         lastSignature = null
+        lastSizeKey = 0L
+        loggedMissingUris.clear()
     }
 
     companion object {
+        private const val TAG = "TimelineBitmapOverlay"
         private const val REFERENCE_WIDTH_PX = 720f
         private const val SP_TO_REF_PX = 2.0f
         private const val MAX_TEXT_WIDTH_FRACTION = 0.86f

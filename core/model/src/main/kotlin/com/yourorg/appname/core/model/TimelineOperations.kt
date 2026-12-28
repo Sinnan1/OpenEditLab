@@ -208,6 +208,38 @@ object TimelineOperations {
         return project.replaceAudioClipAt(index, updated)
     }
 
+    /**
+     * Slips the audio clip's `[trimStartUs, trimEndUs]` window inside `[0, sourceDurationUs]`
+     * while preserving its `timelineStartUs` and effective playable duration so users can pick
+     * which part of a long song (e.g. vocals/chorus) plays under a short video.
+     */
+    fun slipAudioClipSource(
+        project: Project,
+        clipId: String,
+        newTrimStartUs: Long,
+    ): Project {
+        val index = project.audioClips.indexOfFirst { it.id == clipId }
+        if (index == -1) return project
+        val clip = project.audioClips[index]
+        val sourceDurationUs = clip.sourceDurationUs.coerceAtLeast(0L)
+        val totalVideoUs = project.totalDurationUs
+        val remainingVideoUs = (totalVideoUs - clip.timelineStartUs).coerceAtLeast(0L)
+        val windowDurationUs = if (totalVideoUs > 0L && remainingVideoUs > 0L) {
+            minOf(clip.trimmedDurationUs, remainingVideoUs)
+        } else {
+            clip.trimmedDurationUs
+        }.coerceIn(0L, sourceDurationUs)
+
+        val maxStartUs = (sourceDurationUs - windowDurationUs).coerceAtLeast(0L)
+        val clampedStart = newTrimStartUs.coerceIn(0L, maxStartUs)
+        val clampedEnd = clampedStart + windowDurationUs
+        if (clampedStart == clip.trimStartUs && clampedEnd == clip.trimEndUs) return project
+        return project.replaceAudioClipAt(
+            index,
+            clip.copy(trimStartUs = clampedStart, trimEndUs = clampedEnd),
+        )
+    }
+
     fun updateAudioClipVolume(
         project: Project,
         clipId: String,

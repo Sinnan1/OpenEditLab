@@ -221,6 +221,7 @@ Java_com_yourorg_appname_core_lyrics_WhisperNative_transcribe(
         jfloatArray samples_array,
         jstring language_str,
         jint num_threads,
+        jboolean music_mode,
         jobject progress_callback) {
     jclass segment_cls = env->FindClass("com/yourorg/appname/core/lyrics/RawWhisperSegment");
     if (segment_cls == nullptr) {
@@ -277,6 +278,11 @@ Java_com_yourorg_appname_core_lyrics_WhisperNative_transcribe(
     wparams.token_timestamps = true;
     wparams.n_threads = num_threads > 0 ? num_threads : 2;
     wparams.language = lang_cstr;
+    if (music_mode == JNI_TRUE) {
+        // Relax silence/confidence thresholds so vocals over piano/beats aren't suppressed.
+        wparams.no_speech_thold = 0.85f;
+        wparams.logprob_thold = -1.5f;
+    }
 
     CallbackContext cb_ctx;
     cb_ctx.env = env;
@@ -305,10 +311,11 @@ Java_com_yourorg_appname_core_lyrics_WhisperNative_transcribe(
     wparams.abort_callback = whisper_abort_trampoline;
     wparams.abort_callback_user_data = nullptr;
 
-    LOGI("Running whisper_full on %d samples (lang=%s, threads=%d)",
+    LOGI("Running whisper_full on %d samples (lang=%s, threads=%d, music_mode=%d)",
          static_cast<int>(n_samples),
          wparams.language,
-         wparams.n_threads);
+         wparams.n_threads,
+         music_mode == JNI_TRUE ? 1 : 0);
 
     const int rc = whisper_full(ctx, wparams, samples_ptr, static_cast<int>(n_samples));
     env->ReleaseFloatArrayElements(samples_array, samples_ptr, JNI_ABORT);
