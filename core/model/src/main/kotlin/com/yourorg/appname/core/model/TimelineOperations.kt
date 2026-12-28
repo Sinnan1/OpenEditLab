@@ -7,6 +7,10 @@ object TimelineOperations {
     const val MAX_VOLUME: Float = 2f
     const val MIN_OVERLAY_SCALE: Float = 0.05f
     const val MAX_OVERLAY_SCALE: Float = 3.0f
+    const val MIN_VIDEO_SCALE: Float = 0.25f
+    const val MAX_VIDEO_SCALE: Float = 5.0f
+    const val MIN_VIDEO_OFFSET_NORM: Float = -2.0f
+    const val MAX_VIDEO_OFFSET_NORM: Float = 2.0f
     const val MIN_TEXT_FONT_SIZE_SP: Float = 12f
     const val MAX_TEXT_FONT_SIZE_SP: Float = 96f
     const val MIN_LYRIC_Y_NORM: Float = 0.10f
@@ -120,6 +124,61 @@ object TimelineOperations {
         val clip = project.videoClips[clipIndex]
         if (clip.volume == clampedVolume) return project
         return project.replaceClipAt(clipIndex, clip.copy(volume = clampedVolume))
+    }
+
+    fun updateVideoClipTransform(
+        project: Project,
+        clipId: String,
+        transform: VideoTransform,
+    ): Project {
+        val clipIndex = project.videoClips.indexOfFirst { it.id == clipId }
+        if (clipIndex == -1) return project
+        val clip = project.videoClips[clipIndex]
+        val clamped = clampVideoTransform(transform)
+        if (clip.transform == clamped) return project
+        return project.replaceClipAt(clipIndex, clip.copy(transform = clamped))
+    }
+
+    fun resetVideoClipTransform(
+        project: Project,
+        clipId: String,
+    ): Project = updateVideoClipTransform(project, clipId, VideoTransform())
+
+    fun clampVideoTransform(transform: VideoTransform): VideoTransform = VideoTransform(
+        scale = transform.scale.coerceIn(MIN_VIDEO_SCALE, MAX_VIDEO_SCALE),
+        offsetXNorm = transform.offsetXNorm.coerceIn(MIN_VIDEO_OFFSET_NORM, MAX_VIDEO_OFFSET_NORM),
+        offsetYNorm = transform.offsetYNorm.coerceIn(MIN_VIDEO_OFFSET_NORM, MAX_VIDEO_OFFSET_NORM),
+        rotationDegrees = normalizeRotationDegrees(transform.rotationDegrees),
+    )
+
+    fun normalizeRotationDegrees(degrees: Float): Float {
+        var r = degrees % 360f
+        if (r > 180f) r -= 360f
+        if (r <= -180f) r += 360f
+        return r
+    }
+
+    /**
+     * Returns the exact uniform scale (`>= 1f`) needed so a `LAYOUT_SCALE_TO_FIT` clip
+     * fills 100% of the output canvas with zero black bars (e.g. `16:9` in `9:16` -> `~3.16x`).
+     */
+    fun computeFillScale(
+        clipWidth: Int,
+        clipHeight: Int,
+        canvasWidth: Int,
+        canvasHeight: Int,
+    ): Float {
+        if (clipWidth <= 0 || clipHeight <= 0 || canvasWidth <= 0 || canvasHeight <= 0) {
+            return 1f
+        }
+        val clipAspect = clipWidth.toFloat() / clipHeight.toFloat()
+        val canvasAspect = canvasWidth.toFloat() / canvasHeight.toFloat()
+        val ratio = if (clipAspect > canvasAspect) {
+            clipAspect / canvasAspect
+        } else {
+            canvasAspect / clipAspect
+        }
+        return ratio.coerceIn(1f, MAX_VIDEO_SCALE)
     }
 
     // ---- Audio layers ----

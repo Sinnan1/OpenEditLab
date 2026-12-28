@@ -25,6 +25,7 @@ import com.yourorg.appname.core.model.TextOverlay
 import com.yourorg.appname.core.model.TimelineOperations
 import com.yourorg.appname.core.model.UndoRedoStack
 import com.yourorg.appname.core.model.VideoClip
+import com.yourorg.appname.core.model.VideoTransform
 import com.yourorg.appname.core.overlays.FontRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -292,6 +293,23 @@ class EditorViewModel(
     ) {
         val current = _uiState.value.project ?: return
         val updated = TimelineOperations.updateVideoClipVolume(current, clipId, volume)
+        if (updated == current) return
+        applyEdit(updated, selection = TimelineSelection.VideoClipSelection(clipId))
+    }
+
+    fun onUpdateVideoClipTransform(
+        clipId: String,
+        transform: VideoTransform,
+    ) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.updateVideoClipTransform(current, clipId, transform)
+        if (updated == current) return
+        applyEdit(updated, selection = TimelineSelection.VideoClipSelection(clipId))
+    }
+
+    fun onResetVideoClipTransform(clipId: String) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.resetVideoClipTransform(current, clipId)
         if (updated == current) return
         applyEdit(updated, selection = TimelineSelection.VideoClipSelection(clipId))
     }

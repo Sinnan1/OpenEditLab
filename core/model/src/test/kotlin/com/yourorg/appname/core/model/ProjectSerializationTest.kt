@@ -48,6 +48,12 @@ class ProjectSerializationTest {
                         transitionId = "cross_fade",
                         durationUs = 400_000L,
                     ),
+                    transform = VideoTransform(
+                        scale = 1.75f,
+                        offsetXNorm = -0.25f,
+                        offsetYNorm = 0.15f,
+                        rotationDegrees = -12.5f,
+                    ),
                 ),
             ),
             audioClips = listOf(
@@ -236,5 +242,32 @@ class ProjectSerializationTest {
         assertEquals(0, t.zIndex)
         assertEquals(2_500_000L, t.durationUs)
         assertEquals(LyricStyleConfig(), decoded.lyricStyle)
+    }
+
+    @Test
+    fun backwardCompatibilityForLegacyVideoClipMissingTransform() {
+        val legacyJson = """
+            {
+              "schemaVersion": 1,
+              "id": "legacy-transform",
+              "name": "Legacy Transform",
+              "createdAtEpochMs": 1000,
+              "updatedAtEpochMs": 2000,
+              "videoClips": [
+                {
+                  "id": "v1",
+                  "sourceUri": "file:///v1.mp4",
+                  "sourceDurationUs": 3000000,
+                  "trimStartUs": 0,
+                  "trimEndUs": 3000000
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val decoded = ProjectJson.decodeFromString(Project.serializer(), legacyJson)
+        val transform = decoded.videoClips.single().transform
+        assertEquals(VideoTransform(), transform)
+        assertTrue(transform.isIdentity)
     }
 }

@@ -5,6 +5,7 @@ import androidx.media3.common.C
 import androidx.media3.common.audio.GainProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.OverlayEffect
+import androidx.media3.effect.Presentation
 import com.yourorg.appname.core.model.AspectRatio
 import com.yourorg.appname.core.model.AudioClip
 import com.yourorg.appname.core.model.ImageOverlay
@@ -12,7 +13,9 @@ import com.yourorg.appname.core.model.LyricCue
 import com.yourorg.appname.core.model.Project
 import com.yourorg.appname.core.model.TextOverlay
 import com.yourorg.appname.core.model.VideoClip
+import com.yourorg.appname.core.model.VideoTransform
 import com.yourorg.appname.core.overlays.OverlayBitmapCache
+import com.yourorg.appname.core.shaders.VideoTransformEffect
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -255,6 +258,51 @@ class CompositionCompilerTest {
             overlayBitmapCache = cache,
         )
         assertTrue(withLyricsOnly!!.effects.videoEffects.any { it is OverlayEffect })
+    }
+
+    @Test
+    fun presentationPrecedesVideoTransformEffectPerClipAndSkipsIdentityOnExport() {
+        val identityClip = clip("v1", hasAudio = true)
+        val zoomedClip = clip("v2", hasAudio = true).copy(
+            transform = VideoTransform(scale = 2.0f, offsetXNorm = 0.1f),
+        )
+        val cache = OverlayBitmapCache(context = DummyContextHolder.createMockContext())
+        val overlay = ImageOverlay(id = "o1", sourceUri = "file:///logo.png", startUs = 0L, endUs = 2_000_000L)
+        val audio = AudioClip(
+            id = "a1",
+            sourceUri = "file:///bgm.m4a",
+            sourceDurationUs = 4_000_000L,
+            timelineStartUs = 0L,
+            trimStartUs = 0L,
+            trimEndUs = 4_000_000L,
+        )
+
+        val exportComp = compiler.compile(
+            project(
+                clips = listOf(identityClip, zoomedClip),
+                audioClips = listOf(audio),
+                imageOverlays = listOf(overlay),
+            ),
+            liveVideoTransformLookup = null,
+            overlayBitmapCache = cache,
+        )
+        assertNotNull(exportComp)
+        assertEquals(2, exportComp!!.sequences.size)
+        assertTrue(exportComp.effects.videoEffects.any { it is OverlayEffect })
+        assertTrue(exportComp.effects.videoEffects.none { it is Presentation })
+
+        val items = exportComp.sequences[0].editedMediaItems
+        val v1Effects = items[0].effects.videoEffects
+        val v2Effects = items[1].effects.videoEffects
+
+        // First effect is Presentation, second is VideoTransformEffect
+        assertTrue(v1Effects[0] is Presentation)
+        assertTrue(v1Effects[1] is VideoTransformEffect)
+        assertTrue((v1Effects[1] as VideoTransformEffect).isNoOp(720, 1280))
+
+        assertTrue(v2Effects[0] is Presentation)
+        assertTrue(v2Effects[1] is VideoTransformEffect)
+        assertFalse((v2Effects[1] as VideoTransformEffect).isNoOp(720, 1280))
     }
 
     private object DummyContextHolder {

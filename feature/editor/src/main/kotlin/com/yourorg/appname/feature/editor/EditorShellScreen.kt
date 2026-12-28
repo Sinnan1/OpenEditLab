@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FitScreen
 import androidx.compose.material.icons.rounded.FlipToBack
 import androidx.compose.material.icons.rounded.FlipToFront
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -86,9 +87,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -120,15 +123,19 @@ import com.yourorg.appname.core.model.ImageOverlay
 import com.yourorg.appname.core.model.LyricStyleConfig
 import com.yourorg.appname.core.model.TextOverlay
 import com.yourorg.appname.core.model.TimelineOperations
+import com.yourorg.appname.core.model.VideoClip
+import com.yourorg.appname.core.model.VideoTransform
 import com.yourorg.appname.core.overlays.FontRegistry
 import com.yourorg.appname.core.overlays.LiveOverlayTransformHolder
 import com.yourorg.appname.core.overlays.LiveTextTransformHolder
 import com.yourorg.appname.core.overlays.OverlayBitmapCache
 import com.yourorg.appname.core.shaders.LiveAdjustmentHolder
 import com.yourorg.appname.core.shaders.LiveEffectHolder
+import com.yourorg.appname.core.shaders.LiveVideoTransformHolder
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val EditorCanvas = Color(0xFF000000)
@@ -191,6 +198,7 @@ fun EditorShellScreen(
     }
     val exportManager = remember(context) { ExportManager(context) }
     val liveAdjustmentHolders = remember(projectId) { mutableMapOf<String, LiveAdjustmentHolder>() }
+    val liveVideoTransformHolders = remember(projectId) { mutableMapOf<String, LiveVideoTransformHolder>() }
     val liveEffectHolders = remember(projectId) {
         mutableMapOf<Pair<String, String>, LiveEffectHolder>()
     }
@@ -229,6 +237,7 @@ fun EditorShellScreen(
     var showExportSheet by remember { mutableStateOf(false) }
     var liveOverlayPreview by remember { mutableStateOf<ImageOverlay?>(null) }
     var liveTextPreview by remember { mutableStateOf<TextOverlay?>(null) }
+    var liveVideoTransformPreview by remember { mutableStateOf<Pair<String, VideoTransform>?>(null) }
     var pendingFontTargetTextId by remember { mutableStateOf<String?>(null) }
     var pendingFontTargetLyrics by remember { mutableStateOf(false) }
     val displayedPositionUs = scrubPositionUs ?: currentPositionUs
@@ -523,12 +532,16 @@ fun EditorShellScreen(
         val clips = project?.videoClips ?: return@LaunchedEffect
         val validClipIds = clips.mapTo(HashSet()) { it.id }
         liveAdjustmentHolders.keys.retainAll(validClipIds)
+        liveVideoTransformHolders.keys.retainAll(validClipIds)
 
         val validEffectKeys = HashSet<Pair<String, String>>()
         clips.forEach { clip ->
             liveAdjustmentHolders.getOrPut(clip.id) {
                 LiveAdjustmentHolder(clip.adjustments)
             }.update(clip.adjustments)
+            liveVideoTransformHolders.getOrPut(clip.id) {
+                LiveVideoTransformHolder(clip.transform)
+            }.update(clip.transform)
 
             clip.effects.forEach { node ->
                 val key = clip.id to node.effectId
@@ -574,6 +587,9 @@ fun EditorShellScreen(
             liveAdjustmentHolders.getOrPut(clip.id) {
                 LiveAdjustmentHolder(clip.adjustments)
             }.update(clip.adjustments)
+            liveVideoTransformHolders.getOrPut(clip.id) {
+                LiveVideoTransformHolder(clip.transform)
+            }.update(clip.transform)
             clip.effects.forEach { node ->
                 liveEffectHolders.getOrPut(clip.id to node.effectId) {
                     LiveEffectHolder(node.intensity)
@@ -589,6 +605,9 @@ fun EditorShellScreen(
                 },
                 liveEffectLookup = { clipId, effectId ->
                     liveEffectHolders[clipId to effectId]?.provider()
+                },
+                liveVideoTransformLookup = { clipId ->
+                    liveVideoTransformHolders[clipId]
                 },
                 overlayBitmapCache = resolvedOverlayCache,
                 fontRegistry = resolvedFontRegistry,
@@ -724,6 +743,18 @@ fun EditorShellScreen(
                 }
             }
 
+            val activeVideoClipForTransform = remember(
+                project?.videoClips,
+                selectedClip,
+                displayedPositionUs,
+            ) {
+                val clip = selectedClip ?: return@remember null
+                val startUs = TimelineOperations.clipStartPositionUs(project ?: return@remember null, clip.id)
+                    ?: return@remember null
+                val endUs = startUs + clip.trimmedDurationUs
+                if (displayedPositionUs in startUs..endUs) clip else null
+            }
+
             // 2. Preview Viewport (weight 1f) — SURFACE_TYPE_SURFACE_VIEW required by CompositionPlayer
             // Lyrics & styled text are now rendered by Media3 OverlayEffect directly on the GPU surface.
             EditorPreviewViewport(
@@ -733,6 +764,28 @@ fun EditorShellScreen(
                 selectedActiveOverlay = activeOverlayForTransform,
                 selectedOverlayAspectRatio = activeOverlayAspectRatio,
                 selectedActiveText = activeTextForTransform,
+                selectedActiveVideoClip = activeVideoClipForTransform,
+                liveVideoTransform = liveVideoTransformPreview
+                    ?.takeIf { it.first == activeVideoClipForTransform?.id }
+                    ?.second,
+                onTapFocusVideo = {
+                    viewModel.onSelectClipAtPosition(displayedPositionUs)
+                },
+                onVideoTransformChange = { clipId, updated ->
+                    liveVideoTransformPreview = clipId to updated
+                    liveVideoTransformHolders
+                        .getOrPut(clipId) { LiveVideoTransformHolder(updated) }
+                        .update(updated)
+                    previewController.refreshCurrentFrameThrottled()
+                },
+                onVideoTransformCommit = { clipId, updated ->
+                    liveVideoTransformPreview = null
+                    liveVideoTransformHolders
+                        .getOrPut(clipId) { LiveVideoTransformHolder(updated) }
+                        .update(updated)
+                    viewModel.onUpdateVideoClipTransform(clipId, updated)
+                    previewController.refreshCurrentFrame()
+                },
                 onOverlayTransformChange = { updated ->
                     liveOverlayPreview = updated
                     liveOverlayTransformHolder.setOverride(updated)
@@ -1061,6 +1114,15 @@ fun EditorShellScreen(
                         aspectRatio = currentRatio,
                         canBringOverlayForward = overlayIndex in 0 until (overlayCount - 1),
                         canSendOverlayBack = overlayIndex > 0,
+                        selectedVideoHasTransform = selectedClip?.transform?.isIdentity == false,
+                        selectedVideoFillLabel = run {
+                            val clip = selectedClip
+                            if (clip != null && !clip.transform.isIdentity && clip.transform.scale > 1.05f) {
+                                "Fit"
+                            } else {
+                                "Fill"
+                            }
+                        },
                         onBackClick = {
                             if (showTextSubDock && uiState.selection == TimelineSelection.None) {
                                 showTextSubDock = false
@@ -1089,6 +1151,35 @@ fun EditorShellScreen(
                             }
                         },
                         onVolumeClick = ::openVolumeDrawer,
+                        onVideoFillFitClick = {
+                            val clip = selectedClip ?: return@EditorToolDock
+                            val next = if (!clip.transform.isIdentity && clip.transform.scale > 1.05f) {
+                                VideoTransform()
+                            } else {
+                                val (cw, ch) = CompositionCompiler.outputDimensions(
+                                    currentRatio,
+                                    CompositionCompiler.DEFAULT_PREVIEW_SHORT_EDGE_PX,
+                                )
+                                val rotated = (clip.rotationDegrees % 180) != 0
+                                val effW = if (rotated) clip.height else clip.width
+                                val effH = if (rotated) clip.width else clip.height
+                                val fillScale = TimelineOperations.computeFillScale(effW, effH, cw, ch)
+                                VideoTransform(scale = fillScale)
+                            }
+                            liveVideoTransformHolders
+                                .getOrPut(clip.id) { LiveVideoTransformHolder(next) }
+                                .update(next)
+                            viewModel.onUpdateVideoClipTransform(clip.id, next)
+                            previewController.refreshCurrentFrame()
+                        },
+                        onVideoResetTransformClick = {
+                            val clip = selectedClip ?: return@EditorToolDock
+                            liveVideoTransformHolders
+                                .getOrPut(clip.id) { LiveVideoTransformHolder() }
+                                .reset()
+                            viewModel.onResetVideoClipTransform(clip.id)
+                            previewController.refreshCurrentFrame()
+                        },
                         onSongPartClick = ::openAudioOffsetDrawer,
                         onBeatsClick = ::openBeatsDrawer,
                         onOpacityClick = ::openOpacityDrawer,
@@ -1258,6 +1349,11 @@ private fun EditorPreviewViewport(
     selectedActiveOverlay: ImageOverlay?,
     selectedOverlayAspectRatio: Float,
     selectedActiveText: TextOverlay?,
+    selectedActiveVideoClip: VideoClip?,
+    liveVideoTransform: VideoTransform?,
+    onTapFocusVideo: () -> Unit,
+    onVideoTransformChange: (clipId: String, VideoTransform) -> Unit,
+    onVideoTransformCommit: (clipId: String, VideoTransform) -> Unit,
     onOverlayTransformChange: (ImageOverlay) -> Unit,
     onOverlayTransformCommit: (ImageOverlay) -> Unit,
     onTextTransformChange: (TextOverlay) -> Unit,
@@ -1268,6 +1364,7 @@ private fun EditorPreviewViewport(
 ) {
     val ratioValue = aspectRatio.widthRatio.toFloat() / aspectRatio.heightRatio.toFloat()
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
 
     Box(
         modifier = modifier
@@ -1443,6 +1540,156 @@ private fun EditorPreviewViewport(
                                 ),
                         )
                     }
+                } else {
+                    // Tap-to-focus video + direct 1-finger pan / 2-finger pinch-to-zoom & twist
+                    val latestClip by rememberUpdatedState(selectedActiveVideoClip)
+                    val latestOnTapFocus by rememberUpdatedState(onTapFocusVideo)
+                    val latestOnVideoChange by rememberUpdatedState(onVideoTransformChange)
+                    val latestOnVideoCommit by rememberUpdatedState(onVideoTransformCommit)
+
+                    var isGesturing by remember { mutableStateOf(false) }
+                    var snappedCenterX by remember { mutableStateOf(false) }
+                    var snappedCenterY by remember { mutableStateOf(false) }
+                    var lastSnapAngle by remember { mutableStateOf<Float?>(null) }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(selectedActiveVideoClip?.id) {
+                                detectTapGestures(onTap = { latestOnTapFocus() })
+                            }
+                            .then(
+                                if (selectedActiveVideoClip != null) {
+                                    Modifier.pointerInput(selectedActiveVideoClip.id) {
+                                        awaitEachGesture {
+                                            awaitFirstDown(requireUnconsumed = false)
+                                            val clipSnapshot = latestClip ?: return@awaitEachGesture
+                                            var current = clipSnapshot.transform
+                                            var rawRot = current.rotationDegrees
+                                            var rawX = current.offsetXNorm
+                                            var rawY = current.offsetYNorm
+                                            var mutated = false
+                                            var prevSnapX = abs(rawX) < 0.02f
+                                            var prevSnapY = abs(rawY) < 0.02f
+                                            var prevSnapRot = findCardinalSnapAngle(rawRot)
+                                            try {
+                                                do {
+                                                    val event = awaitPointerEvent()
+                                                    val pressed = event.changes.any { it.pressed }
+                                                    if (pressed) {
+                                                        val pan = event.calculatePan()
+                                                        val zoom = event.calculateZoom()
+                                                        val rotation = event.calculateRotation()
+                                                        if (pan.x != 0f || pan.y != 0f || zoom != 1f || rotation != 0f) {
+                                                            mutated = true
+                                                            isGesturing = true
+                                                            rawX = (rawX + pan.x / canvasWidthPx).coerceIn(
+                                                                TimelineOperations.MIN_VIDEO_OFFSET_NORM,
+                                                                TimelineOperations.MAX_VIDEO_OFFSET_NORM,
+                                                            )
+                                                            rawY = (rawY + pan.y / canvasHeightPx).coerceIn(
+                                                                TimelineOperations.MIN_VIDEO_OFFSET_NORM,
+                                                                TimelineOperations.MAX_VIDEO_OFFSET_NORM,
+                                                            )
+                                                            rawRot = TimelineOperations.normalizeRotationDegrees(rawRot + rotation)
+
+                                                            val snapX = abs(rawX) < 0.02f
+                                                            val snapY = abs(rawY) < 0.02f
+                                                            val snapRot = findCardinalSnapAngle(rawRot)
+                                                            if ((snapX && !prevSnapX) || (snapY && !prevSnapY) || (snapRot != null && snapRot != prevSnapRot)) {
+                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            }
+                                                            prevSnapX = snapX
+                                                            prevSnapY = snapY
+                                                            prevSnapRot = snapRot
+                                                            snappedCenterX = snapX
+                                                            snappedCenterY = snapY
+                                                            lastSnapAngle = snapRot
+
+                                                            val nextScale = (current.scale * zoom).coerceIn(
+                                                                TimelineOperations.MIN_VIDEO_SCALE,
+                                                                TimelineOperations.MAX_VIDEO_SCALE,
+                                                            )
+                                                            current = VideoTransform(
+                                                                scale = nextScale,
+                                                                offsetXNorm = if (snapX) 0f else rawX,
+                                                                offsetYNorm = if (snapY) 0f else rawY,
+                                                                rotationDegrees = snapRot ?: rawRot,
+                                                            )
+                                                            latestOnVideoChange(clipSnapshot.id, current)
+                                                            event.changes.forEach { it.consume() }
+                                                        }
+                                                    }
+                                                } while (pressed)
+                                            } finally {
+                                                isGesturing = false
+                                                snappedCenterX = false
+                                                snappedCenterY = false
+                                                lastSnapAngle = null
+                                            }
+                                            if (mutated) {
+                                                latestOnVideoCommit(clipSnapshot.id, current)
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                    ) {
+                        if (selectedActiveVideoClip != null) {
+                            // Subtle cyan focus frame around the preview canvas
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .border(1.5.dp, EditorAccent.copy(alpha = 0.85f)),
+                            )
+
+                            // Subtle center crosshair guides when snapped during pan
+                            if (isGesturing && snappedCenterX) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.Center)
+                                        .width(1.dp)
+                                        .fillMaxHeight()
+                                        .background(EditorAccent.copy(alpha = 0.7f)),
+                                )
+                            }
+                            if (isGesturing && snappedCenterY) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.Center)
+                                        .height(1.dp)
+                                        .fillMaxWidth()
+                                        .background(EditorAccent.copy(alpha = 0.7f)),
+                                )
+                            }
+
+                            // Floating live readout pill while gesturing (e.g. "145% · 0°")
+                            if (isGesturing) {
+                                val activeT = liveVideoTransform ?: selectedActiveVideoClip.transform
+                                val pct = (activeT.scale * 100f).roundToInt()
+                                val deg = activeT.rotationDegrees.roundToInt()
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color.Black.copy(alpha = 0.72f),
+                                    border = BorderStroke(1.dp, EditorAccent.copy(alpha = 0.6f)),
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .padding(top = 10.dp),
+                                ) {
+                                    Text(
+                                        text = "$pct% \u00b7 $deg\u00b0",
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             } else {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1540,12 +1787,16 @@ private fun EditorToolDock(
     aspectRatio: AspectRatio,
     canBringOverlayForward: Boolean,
     canSendOverlayBack: Boolean,
+    selectedVideoHasTransform: Boolean,
+    selectedVideoFillLabel: String,
     onBackClick: () -> Unit,
     onEditClick: () -> Unit,
     onEditTextClick: () -> Unit,
     onSplitClick: () -> Unit,
     onDeleteClick: () -> Unit,
     onVolumeClick: () -> Unit,
+    onVideoFillFitClick: () -> Unit,
+    onVideoResetTransformClick: () -> Unit,
     onSongPartClick: () -> Unit,
     onBeatsClick: () -> Unit,
     onOpacityClick: () -> Unit,
@@ -1584,6 +1835,17 @@ private fun EditorToolDock(
                     icon = Icons.Rounded.ContentCut,
                     label = "Split",
                     onClick = onSplitClick,
+                )
+                DockToolItem(
+                    icon = Icons.Rounded.FitScreen,
+                    label = selectedVideoFillLabel,
+                    onClick = onVideoFillFitClick,
+                )
+                DockToolItem(
+                    icon = Icons.Rounded.Refresh,
+                    label = "Reset",
+                    tint = if (selectedVideoHasTransform) EditorTextPrimary else EditorTextDisabled,
+                    onClick = { if (selectedVideoHasTransform) onVideoResetTransformClick() },
                 )
                 DockToolItem(
                     icon = Icons.AutoMirrored.Rounded.VolumeUp,
@@ -1770,6 +2032,16 @@ private fun DockToolItem(
             maxLines = 1,
         )
     }
+}
+
+private fun findCardinalSnapAngle(degrees: Float): Float? {
+    val cardinals = floatArrayOf(0f, 90f, -90f, 180f, -180f)
+    for (c in cardinals) {
+        if (abs(degrees - c) <= 3f) {
+            return if (c == -180f) 180f else c
+        }
+    }
+    return null
 }
 
 private fun formatDurationUs(durationUs: Long): String {

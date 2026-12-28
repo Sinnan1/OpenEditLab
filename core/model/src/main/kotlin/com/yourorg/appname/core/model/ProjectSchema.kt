@@ -2,6 +2,7 @@ package com.yourorg.appname.core.model
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlin.math.abs
 
 /** Supported project output aspect ratios. */
 @Serializable
@@ -139,6 +140,21 @@ data class LyricCue(
     val words: List<LyricWord> = emptyList(),
 )
 
+/** Per-clip canvas transform (pinch-to-zoom, pan, rotate) rendered on GPU via GLSL. */
+@Serializable
+data class VideoTransform(
+    val scale: Float = 1f,
+    val offsetXNorm: Float = 0f,
+    val offsetYNorm: Float = 0f,
+    val rotationDegrees: Float = 0f,
+) {
+    val isIdentity: Boolean
+        get() = abs(scale - 1f) < 0.001f &&
+            abs(offsetXNorm) < 0.001f &&
+            abs(offsetYNorm) < 0.001f &&
+            abs(rotationDegrees) < 0.05f
+}
+
 /** Single video clip on the main timeline track. */
 @Serializable
 data class VideoClip(
@@ -155,6 +171,7 @@ data class VideoClip(
     val adjustments: AdjustmentParams = AdjustmentParams(),
     val effects: List<EffectNode> = emptyList(),
     val outTransition: TransitionNode? = null,
+    val transform: VideoTransform = VideoTransform(),
 ) {
     val trimmedDurationUs: Long
         get() = (trimEndUs - trimStartUs).coerceAtLeast(0L)

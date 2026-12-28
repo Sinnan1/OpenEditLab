@@ -12,6 +12,7 @@ import com.yourorg.appname.core.model.LyricStyleConfig
 import com.yourorg.appname.core.model.LyricStylePreset
 import com.yourorg.appname.core.model.Project
 import com.yourorg.appname.core.model.TextAnimation
+import com.yourorg.appname.core.model.VideoTransform
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -640,6 +641,60 @@ class EditorViewModelTest {
         viewModel.onUndo()
         advanceUntilIdle()
         assertEquals(listOf(7_000_000L), viewModel.uiState.value.project!!.audioClips.single().beatMarkersUs)
+    }
+
+    @Test
+    fun updateAndResetVideoClipTransformSupportUndoRedo() = runTest {
+        val repo = createSeededRepo(emptyProject())
+        val metadataReader = FakeMediaMetadataReader(
+            map = mapOf("file:///v1.mp4" to VideoClipMetadata(6_000_000L, 1920, 1080, 0, true)),
+        )
+        var nextId = 1
+        val viewModel = EditorViewModel(
+            projectId = "proj-1",
+            projectRepository = repo,
+            metadataReader = metadataReader,
+            clockEpochMs = { 15_000L },
+            idGenerator = { "id-${nextId++}" },
+        )
+        advanceUntilIdle()
+
+        viewModel.onImportVideoUris(listOf("file:///v1.mp4"))
+        advanceUntilIdle()
+
+        val zoomed = VideoTransform(
+            scale = 2.2f,
+            offsetXNorm = 0.15f,
+            offsetYNorm = -0.1f,
+            rotationDegrees = 15f,
+        )
+        viewModel.onUpdateVideoClipTransform("id-1", zoomed)
+        advanceUntilIdle()
+        assertEquals(zoomed, viewModel.uiState.value.project!!.videoClips.single().transform)
+
+        // No-op identical update doesn't push duplicate undo entry
+        viewModel.onUpdateVideoClipTransform("id-1", zoomed)
+        advanceUntilIdle()
+
+        // Reset to identity
+        viewModel.onResetVideoClipTransform("id-1")
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.project!!.videoClips.single().transform.isIdentity)
+
+        // Undo reset -> restores zoomed transform
+        viewModel.onUndo()
+        advanceUntilIdle()
+        assertEquals(zoomed, viewModel.uiState.value.project!!.videoClips.single().transform)
+
+        // Undo zoom -> restores identity directly
+        viewModel.onUndo()
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.project!!.videoClips.single().transform.isIdentity)
+
+        // Redo zoom -> restores zoomed transform
+        viewModel.onRedo()
+        advanceUntilIdle()
+        assertEquals(zoomed, viewModel.uiState.value.project!!.videoClips.single().transform)
     }
 
     private class FakeMediaMetadataReader(

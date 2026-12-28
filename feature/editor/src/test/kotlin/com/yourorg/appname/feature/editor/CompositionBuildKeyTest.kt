@@ -11,6 +11,7 @@ import com.yourorg.appname.core.model.Project
 import com.yourorg.appname.core.model.TextAnimation
 import com.yourorg.appname.core.model.TextOverlay
 import com.yourorg.appname.core.model.VideoClip
+import com.yourorg.appname.core.model.VideoTransform
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
@@ -80,6 +81,12 @@ class CompositionBuildKeyTest {
                 base.videoClips.single().copy(
                     adjustments = AdjustmentParams(exposure = 0.4f, contrast = -0.2f),
                     effects = listOf(EffectNode(id = "e1", effectId = "bw_film", intensity = 0.9f)),
+                    transform = VideoTransform(
+                        scale = 2.4f,
+                        offsetXNorm = 0.3f,
+                        offsetYNorm = -0.2f,
+                        rotationDegrees = 18f,
+                    ),
                 ),
             ),
         )

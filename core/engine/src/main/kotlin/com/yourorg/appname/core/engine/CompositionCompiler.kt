@@ -29,6 +29,8 @@ import com.yourorg.appname.core.overlays.TimelineBitmapOverlay
 import com.yourorg.appname.core.shaders.BuiltInEffectRegistry
 import com.yourorg.appname.core.shaders.ColorAdjustmentEffect
 import com.yourorg.appname.core.shaders.EffectRegistry
+import com.yourorg.appname.core.shaders.LiveVideoTransformHolder
+import com.yourorg.appname.core.shaders.VideoTransformEffect
 import kotlin.math.abs
 
 /**
@@ -47,6 +49,7 @@ class CompositionCompiler {
         targetShortEdgePx: Int = DEFAULT_PREVIEW_SHORT_EDGE_PX,
         liveAdjustmentLookup: ((clipId: String) -> (() -> AdjustmentParams)?)? = null,
         liveEffectLookup: ((clipId: String, effectId: String) -> (() -> Float)?)? = null,
+        liveVideoTransformLookup: ((clipId: String) -> LiveVideoTransformHolder?)? = null,
         effectRegistry: EffectRegistry = BuiltInEffectRegistry,
         overlayBitmapCache: OverlayBitmapCache? = null,
         fontRegistry: FontRegistry? = null,
@@ -58,6 +61,8 @@ class CompositionCompiler {
     ): Composition? {
         if (project.videoClips.isEmpty()) return null
 
+        val (width, height) = outputDimensions(project.aspectRatio, targetShortEdgePx)
+
         val editedItems = project.videoClips.map { clip ->
             val clipping = MediaItem.ClippingConfiguration.Builder()
                 .setStartPositionUs(clip.trimStartUs.coerceAtLeast(0L))
@@ -68,6 +73,27 @@ class CompositionCompiler {
                 .setUri(clip.sourceUri)
                 .setClippingConfiguration(clipping)
                 .build()
+
+            // Attach Presentation per-clip BEFORE VideoTransformEffect so zoomed/rotated clips
+            // (e.g. 16:9 inside 9:16) expand to fill the full output canvas with zero letterbox clip.
+            val clipPresentation = Presentation.createForWidthAndHeight(
+                width,
+                height,
+                Presentation.LAYOUT_SCALE_TO_FIT,
+            )
+
+            val liveTransformHolder = liveVideoTransformLookup?.invoke(clip.id)
+            val transformEffect = if (liveTransformHolder != null) {
+                VideoTransformEffect(
+                    transformProvider = liveTransformHolder.provider(),
+                    skipWhenIdentity = false,
+                )
+            } else {
+                VideoTransformEffect(
+                    transformProvider = { clip.transform },
+                    skipWhenIdentity = true,
+                )
+            }
 
             val liveProvider = liveAdjustmentLookup?.invoke(clip.id)
             val colorEffect = if (liveProvider != null) {
@@ -83,6 +109,8 @@ class CompositionCompiler {
             }
 
             val clipEffects = buildList {
+                add(clipPresentation)
+                add(transformEffect)
                 add(colorEffect)
                 clip.effects.forEach { effectNode ->
                     val liveIntensityProvider = liveEffectLookup?.invoke(clip.id, effectNode.effectId)
@@ -135,13 +163,6 @@ class CompositionCompiler {
             addAll(audioSequences)
         }
 
-        val (width, height) = outputDimensions(project.aspectRatio, targetShortEdgePx)
-        val presentation = Presentation.createForWidthAndHeight(
-            width,
-            height,
-            Presentation.LAYOUT_SCALE_TO_FIT,
-        )
-
         val hasImageOverlays = project.imageOverlays.isNotEmpty()
         val hasTextOverlays = project.textOverlays.isNotEmpty()
         val hasLyrics = project.lyricCues.isNotEmpty()
@@ -149,7 +170,6 @@ class CompositionCompiler {
             (hasImageOverlays && overlayBitmapCache != null) || hasTextOverlays || hasLyrics
 
         val compositionVideoEffects = buildList<Effect> {
-            add(presentation)
             if (shouldAttachOverlayEffect && overlayBitmapCache != null) {
                 val imagesProvider = liveImageOverlaysProvider ?: { project.imageOverlays }
                 val textsProvider = liveTextOverlaysProvider ?: { project.textOverlays }

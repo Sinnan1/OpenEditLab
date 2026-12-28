@@ -329,7 +329,7 @@ fun FilmstripTimeline(
             .fillMaxWidth()
             .height(210.dp)
             .background(TimelineBg)
-            // Intercept 2-finger pinch in Initial pass before horizontalScroll consumes touches
+            // Intercept 2-finger pinch in Initial pass before horizontalScroll, clip drags, or trim handles consume touches
             .pointerInput(minPxPerSec, maxPxPerSec) {
                 awaitEachGesture {
                     try {
@@ -339,6 +339,13 @@ fun FilmstripTimeline(
                             if (pressedCount >= 2) {
                                 if (!isPinching) {
                                     isPinching = true
+                                    // Abort any active 1-finger trim/move immediately without committing
+                                    if (activeTrim != null || activeLayerDrag != null) {
+                                        activeTrim = null
+                                        activeLayerDrag = null
+                                        snappedBeatUs = null
+                                        latestOnScrubPosition(null)
+                                    }
                                     if (latestIsPlaying) {
                                         latestOnPause()
                                     }
@@ -454,6 +461,7 @@ fun FilmstripTimeline(
                                         if (latestIsPlaying) latestOnPause()
                                     },
                                     onTrimDrag = { edge, preview ->
+                                        if (isPinching) return@FilmstripClipItem
                                         val rawCutUs = if (edge == TrimEdge.LEFT) {
                                             layout.startUs + (preview.trimStartUs - originalClip.trimStartUs)
                                         } else {
@@ -497,7 +505,7 @@ fun FilmstripTimeline(
                                         activeTrim = null
                                         snappedBeatUs = null
                                         latestOnScrubPosition(null)
-                                        if (committed != null) {
+                                        if (!isPinching && committed != null) {
                                             onTrimClip(
                                                 committed.clipId,
                                                 committed.previewStartUs,
@@ -589,6 +597,7 @@ fun FilmstripTimeline(
                                     if (!isSelected) onSelectImageOverlay(overlay.id)
                                 },
                                 onBodyDrag = { deltaUs ->
+                                    if (isPinching) return@DraggableLayerPill
                                     val dur = overlay.durationUs
                                     val nextStart = (overlay.startUs + deltaUs).coerceAtLeast(0L)
                                     activeLayerDrag = ActiveLayerDragState(
@@ -608,6 +617,7 @@ fun FilmstripTimeline(
                                     }
                                 },
                                 onTrimDrag = { edge, deltaUs ->
+                                    if (isPinching) return@DraggableLayerPill
                                     val minDur = TimelineOperations.MIN_CLIP_DURATION_US
                                     val nextStart: Long
                                     val nextEnd: Long
@@ -690,6 +700,7 @@ fun FilmstripTimeline(
                                     if (!isSelected) onSelectTextOverlay(textOverlay.id)
                                 },
                                 onBodyDrag = { deltaUs ->
+                                    if (isPinching) return@DraggableLayerPill
                                     val dur = textOverlay.durationUs
                                     val nextStart = (textOverlay.startUs + deltaUs).coerceAtLeast(0L)
                                     activeLayerDrag = ActiveLayerDragState(
@@ -709,6 +720,7 @@ fun FilmstripTimeline(
                                     }
                                 },
                                 onTrimDrag = { edge, deltaUs ->
+                                    if (isPinching) return@DraggableLayerPill
                                     val minDur = TimelineOperations.MIN_CLIP_DURATION_US
                                     val nextStart: Long
                                     val nextEnd: Long
@@ -852,6 +864,7 @@ fun FilmstripTimeline(
                                             if (!isSelected) onSelectAudioClip(audioClip.id)
                                         },
                                         onBodyDrag = { deltaUs ->
+                                            if (isPinching) return@DraggableLayerPill
                                             val nextStart = (audioClip.timelineStartUs + deltaUs).coerceAtLeast(0L)
                                             activeLayerDrag = ActiveLayerDragState(
                                                 kind = LayerKind.AUDIO,
@@ -870,6 +883,7 @@ fun FilmstripTimeline(
                                             }
                                         },
                                         onTrimDrag = { edge, deltaUs ->
+                                            if (isPinching) return@DraggableLayerPill
                                             val minDur = TimelineOperations.MIN_CLIP_DURATION_US
                                             val maxSource = audioClip.sourceDurationUs.coerceAtLeast(minDur)
                                             val nextTrimStart: Long

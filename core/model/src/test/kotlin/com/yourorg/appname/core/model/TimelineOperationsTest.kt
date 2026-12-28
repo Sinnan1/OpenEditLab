@@ -1,6 +1,7 @@
 package com.yourorg.appname.core.model
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -484,5 +485,38 @@ class TimelineOperationsTest {
         project = TimelineOperations.clearAudioBeatMarkers(project, "a1")
         assertTrue(project.audioClips.single().beatMarkersUs.isEmpty())
         assertEquals(null, project.audioClips.single().detectedBpm)
+    }
+
+    @Test
+    fun videoClipTransformClampResetAndComputeFillScale() {
+        val base = baseProject(listOf(clip("v1", 5_000_000L)))
+        assertTrue(base.videoClips.single().transform.isIdentity)
+
+        val clamped = TimelineOperations.updateVideoClipTransform(
+            project = base,
+            clipId = "v1",
+            transform = VideoTransform(
+                scale = 99f,
+                offsetXNorm = -5f,
+                offsetYNorm = 4f,
+                rotationDegrees = 195f,
+            ),
+        )
+        val t = clamped.videoClips.single().transform
+        assertEquals(TimelineOperations.MAX_VIDEO_SCALE, t.scale)
+        assertEquals(TimelineOperations.MIN_VIDEO_OFFSET_NORM, t.offsetXNorm)
+        assertEquals(TimelineOperations.MAX_VIDEO_OFFSET_NORM, t.offsetYNorm)
+        assertEquals(-165f, t.rotationDegrees, 0.001f)
+        assertFalse(t.isIdentity)
+
+        // Reset restores identity; resetting again is a no-op
+        val reset = TimelineOperations.resetVideoClipTransform(clamped, "v1")
+        assertTrue(reset.videoClips.single().transform.isIdentity)
+        assertEquals(reset, TimelineOperations.resetVideoClipTransform(reset, "v1"))
+
+        // computeFillScale exact aspect ratios
+        assertEquals(1f, TimelineOperations.computeFillScale(1080, 1920, 720, 1280), 0.01f)
+        assertEquals(3.16f, TimelineOperations.computeFillScale(1920, 1080, 720, 1280), 0.02f)
+        assertEquals(1.78f, TimelineOperations.computeFillScale(1080, 1080, 720, 1280), 0.02f)
     }
 }
