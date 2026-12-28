@@ -130,4 +130,43 @@ class TimelineOperationsTest {
         assertEquals(listOf("c2"), deleted.videoClips.map { it.id })
         assertEquals(2_000_000L, deleted.totalDurationUs)
     }
+
+    @Test
+    fun setUpdateStackRemoveAndClearClipEffects() {
+        val project = baseProject(listOf(clip("c1", 2_000_000L)))
+
+        val bw = EffectNode(id = "e1", effectId = "bw_film", intensity = 0.8f)
+        val grain = EffectNode(id = "e2", effectId = "film_grain", intensity = 0.5f)
+
+        // Add first effect
+        val withOne = TimelineOperations.setClipEffect(project, "c1", bw)
+        assertEquals(listOf(bw), withOne.videoClips.single().effects)
+
+        // Stack a second effect
+        val withTwo = TimelineOperations.setClipEffect(withOne, "c1", grain)
+        assertEquals(2, withTwo.videoClips.single().effects.size)
+        assertEquals(listOf("bw_film", "film_grain"), withTwo.videoClips.single().effects.map { it.effectId })
+
+        // Update existing effect intensity (preserves original node id)
+        val updatedBw = TimelineOperations.setClipEffect(
+            withTwo,
+            "c1",
+            EffectNode(id = "new-id", effectId = "bw_film", intensity = 0.35f),
+        )
+        assertEquals(2, updatedBw.videoClips.single().effects.size)
+        assertEquals("e1", updatedBw.videoClips.single().effects[0].id)
+        assertEquals(0.35f, updatedBw.videoClips.single().effects[0].intensity)
+
+        // Remove single effect
+        val removed = TimelineOperations.removeClipEffect(updatedBw, "c1", "bw_film")
+        assertEquals(listOf("film_grain"), removed.videoClips.single().effects.map { it.effectId })
+
+        // Removing missing effect is a no-op
+        assertEquals(removed, TimelineOperations.removeClipEffect(removed, "c1", "does_not_exist"))
+
+        // Clear all effects
+        val cleared = TimelineOperations.clearClipEffects(removed, "c1")
+        assertTrue(cleared.videoClips.single().effects.isEmpty())
+        assertEquals(cleared, TimelineOperations.clearClipEffects(cleared, "c1"))
+    }
 }

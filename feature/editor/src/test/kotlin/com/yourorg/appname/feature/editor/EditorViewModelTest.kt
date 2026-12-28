@@ -272,6 +272,64 @@ class EditorViewModelTest {
         assertEquals(AdjustmentParams(), viewModel.uiState.value.project?.videoClips?.single()?.adjustments)
     }
 
+    @Test
+    fun applyUpdateRemoveEffectsAndUndoRedo() = runTest {
+        val repo = createSeededRepo(emptyProject())
+        val metadataReader = FakeMediaMetadataReader(
+            mapOf("file:///a.mp4" to VideoClipMetadata(3_000_000L, 1080, 1920, 0, true)),
+        )
+        var nextId = 1
+        val viewModel = EditorViewModel(
+            projectId = "proj-1",
+            projectRepository = repo,
+            metadataReader = metadataReader,
+            clockEpochMs = { 8_000L },
+            idGenerator = { "id-${nextId++}" },
+        )
+        advanceUntilIdle()
+
+        viewModel.onImportVideoUris(listOf("file:///a.mp4"))
+        advanceUntilIdle()
+
+        // Apply effect
+        viewModel.onApplyOrToggleEffect("id-1", "bw_film", 0.85f)
+        advanceUntilIdle()
+        val afterApply = viewModel.uiState.value.project!!
+        assertEquals(listOf("bw_film"), afterApply.videoClips.single().effects.map { it.effectId })
+        assertEquals(0.85f, afterApply.videoClips.single().effects.single().intensity)
+
+        // No-op intensity update should NOT push undo
+        viewModel.onUpdateEffectIntensity("id-1", "bw_film", 0.85f)
+        advanceUntilIdle()
+        assertEquals(afterApply, viewModel.uiState.value.project)
+
+        // Real intensity update pushes single undo entry and persists
+        viewModel.onUpdateEffectIntensity("id-1", "bw_film", 0.4f)
+        advanceTimeBy(EditorViewModel.AUTO_SAVE_DEBOUNCE_MS + 50L)
+        advanceUntilIdle()
+        assertEquals(0.4f, repo.loadProject("proj-1")?.videoClips?.single()?.effects?.single()?.intensity)
+
+        // Undo restores 0.85f directly (no duplicate no-op entry)
+        viewModel.onUndo()
+        advanceUntilIdle()
+        assertEquals(0.85f, viewModel.uiState.value.project?.videoClips?.single()?.effects?.single()?.intensity)
+
+        // Redo restores 0.4f
+        viewModel.onRedo()
+        advanceUntilIdle()
+        assertEquals(0.4f, viewModel.uiState.value.project?.videoClips?.single()?.effects?.single()?.intensity)
+
+        // Remove effect
+        viewModel.onRemoveEffect("id-1", "bw_film")
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.project!!.videoClips.single().effects.isEmpty())
+
+        // Undo restores removed effect
+        viewModel.onUndo()
+        advanceUntilIdle()
+        assertEquals(listOf("bw_film"), viewModel.uiState.value.project!!.videoClips.single().effects.map { it.effectId })
+    }
+
     private class FakeMediaMetadataReader(
         private val map: Map<String, VideoClipMetadata>,
     ) : MediaMetadataReader {

@@ -97,6 +97,51 @@ object TimelineOperations {
         return project.replaceClipAt(clipIndex, updated)
     }
 
+    fun setClipEffect(
+        project: Project,
+        clipId: String,
+        effectNode: EffectNode,
+    ): Project {
+        val clipIndex = project.videoClips.indexOfFirst { it.id == clipId }
+        if (clipIndex == -1) return project
+        val clip = project.videoClips[clipIndex]
+        val existingIndex = clip.effects.indexOfFirst { it.effectId == effectNode.effectId }
+        val updatedEffects = if (existingIndex >= 0) {
+            clip.effects.toMutableList().apply {
+                val existing = this[existingIndex]
+                this[existingIndex] = effectNode.copy(id = existing.id)
+            }
+        } else {
+            clip.effects + effectNode
+        }
+        if (updatedEffects == clip.effects) return project
+        return project.replaceClipAt(clipIndex, clip.copy(effects = updatedEffects))
+    }
+
+    fun removeClipEffect(
+        project: Project,
+        clipId: String,
+        effectId: String,
+    ): Project {
+        val clipIndex = project.videoClips.indexOfFirst { it.id == clipId }
+        if (clipIndex == -1) return project
+        val clip = project.videoClips[clipIndex]
+        val updatedEffects = clip.effects.filterNot { it.effectId == effectId }
+        if (updatedEffects.size == clip.effects.size) return project
+        return project.replaceClipAt(clipIndex, clip.copy(effects = updatedEffects))
+    }
+
+    fun clearClipEffects(
+        project: Project,
+        clipId: String,
+    ): Project {
+        val clipIndex = project.videoClips.indexOfFirst { it.id == clipId }
+        if (clipIndex == -1) return project
+        val clip = project.videoClips[clipIndex]
+        if (clip.effects.isEmpty()) return project
+        return project.replaceClipAt(clipIndex, clip.copy(effects = emptyList()))
+    }
+
     fun clipStartPositionUs(project: Project, clipId: String): Long? {
         var cursorUs = 0L
         for (clip in project.videoClips) {

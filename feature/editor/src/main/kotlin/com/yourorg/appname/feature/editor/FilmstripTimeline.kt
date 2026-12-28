@@ -29,6 +29,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -575,6 +576,27 @@ private fun FilmstripClipItem(
                     fontWeight = FontWeight.Medium,
                     fontFamily = FontFamily.Monospace,
                 )
+            }
+
+            // Tiny sparkle badge in top-right when clip has shader effects applied
+            if (clip.effects.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(
+                            end = if (isSelected) 20.dp else 4.dp,
+                            top = 4.dp,
+                        )
+                        .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 3.dp, vertical = 2.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = "Effects applied",
+                        tint = TimelineAccent,
+                        modifier = Modifier.size(11.dp),
+                    )
+                }
             }
         }
 

@@ -86,6 +86,7 @@ import com.yourorg.appname.core.engine.ProjectRepository
 import com.yourorg.appname.core.engine.ThumbnailExtractor
 import com.yourorg.appname.core.model.AspectRatio
 import com.yourorg.appname.core.shaders.LiveAdjustmentHolder
+import com.yourorg.appname.core.shaders.LiveEffectHolder
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
@@ -114,6 +115,7 @@ private data class ClipStructureKey(
     val trimStartUs: Long,
     val trimEndUs: Long,
     val hasAudio: Boolean,
+    val effectIds: List<String>,
 )
 
 @OptIn(UnstableApi::class)
@@ -139,6 +141,9 @@ fun EditorShellScreen(
     }
     val exportManager = remember(context) { ExportManager(context) }
     val liveAdjustmentHolders = remember(projectId) { mutableMapOf<String, LiveAdjustmentHolder>() }
+    val liveEffectHolders = remember(projectId) {
+        mutableMapOf<Pair<String, String>, LiveEffectHolder>()
+    }
 
     val isPlaying by previewController.isPlaying.collectAsStateWithLifecycle()
     val currentPositionUs by previewController.currentPositionUs.collectAsStateWithLifecycle()
@@ -147,6 +152,7 @@ fun EditorShellScreen(
 
     var scrubPositionUs by remember { mutableStateOf<Long?>(null) }
     var showAdjustDrawer by remember { mutableStateOf(false) }
+    var showEffectsDrawer by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
     val displayedPositionUs = scrubPositionUs ?: currentPositionUs
 
@@ -192,7 +198,21 @@ fun EditorShellScreen(
         if (uiState.selectedClipId == null) {
             viewModel.onSelectClipAtPosition(displayedPositionUs)
         }
+        showEffectsDrawer = false
         showAdjustDrawer = true
+    }
+
+    fun openEffectsDrawer() {
+        val currentProject = uiState.project ?: return
+        if (currentProject.videoClips.isEmpty()) {
+            viewModel.showSnackbar("Tap + to add clips first")
+            return
+        }
+        if (uiState.selectedClipId == null) {
+            viewModel.onSelectClipAtPosition(displayedPositionUs)
+        }
+        showAdjustDrawer = false
+        showEffectsDrawer = true
     }
 
     fun openExportAndStart() {
@@ -204,6 +224,7 @@ fun EditorShellScreen(
         previewController.pause()
         viewModel.flushSave()
         showAdjustDrawer = false
+        showEffectsDrawer = false
         showExportSheet = true
         exportManager.startExport(
             project = currentProject,
@@ -220,27 +241,39 @@ fun EditorShellScreen(
         project?.videoClips?.firstOrNull { it.id == uiState.selectedClipId }
     }
 
-    // Close adjust drawer cleanly if the selected clip disappears (e.g. deleted / undone)
+    // Close drawers cleanly if the selected clip disappears (e.g. deleted / undone)
     LaunchedEffect(selectedClip) {
-        if (selectedClip == null && showAdjustDrawer) {
+        if (selectedClip == null) {
             showAdjustDrawer = false
+            showEffectsDrawer = false
         }
     }
 
-    // Sync live GPU adjustment holders whenever project clips change (load, commit, undo, redo)
+    // Sync live GPU holders whenever project clips change (load, commit, undo, redo)
     LaunchedEffect(project?.videoClips) {
         val clips = project?.videoClips ?: return@LaunchedEffect
-        val validIds = clips.mapTo(HashSet()) { it.id }
-        liveAdjustmentHolders.keys.retainAll(validIds)
+        val validClipIds = clips.mapTo(HashSet()) { it.id }
+        liveAdjustmentHolders.keys.retainAll(validClipIds)
+
+        val validEffectKeys = HashSet<Pair<String, String>>()
         clips.forEach { clip ->
-            val holder = liveAdjustmentHolders.getOrPut(clip.id) {
+            liveAdjustmentHolders.getOrPut(clip.id) {
                 LiveAdjustmentHolder(clip.adjustments)
+            }.update(clip.adjustments)
+
+            clip.effects.forEach { node ->
+                val key = clip.id to node.effectId
+                validEffectKeys.add(key)
+                liveEffectHolders.getOrPut(key) {
+                    LiveEffectHolder(node.intensity)
+                }.update(node.intensity)
             }
-            holder.update(clip.adjustments)
         }
+        liveEffectHolders.keys.retainAll(validEffectKeys)
     }
 
-    // Recompile Media3 Composition only when structure/trim/ratio changes (NOT on color slider edits)
+    // Recompile Media3 Composition only when structure/trim/ratio/effectIds change
+    // (NOT on color slider or effect intensity slider edits)
     val compositionStructureKey = remember(project?.aspectRatio, project?.videoClips) {
         project?.let { p ->
             CompositionStructureKey(
@@ -252,6 +285,7 @@ fun EditorShellScreen(
                         trimStartUs = clip.trimStartUs,
                         trimEndUs = clip.trimEndUs,
                         hasAudio = clip.hasAudio,
+                        effectIds = clip.effects.map { it.effectId },
                     )
                 },
             )
@@ -264,6 +298,11 @@ fun EditorShellScreen(
             liveAdjustmentHolders.getOrPut(clip.id) {
                 LiveAdjustmentHolder(clip.adjustments)
             }.update(clip.adjustments)
+            clip.effects.forEach { node ->
+                liveEffectHolders.getOrPut(clip.id to node.effectId) {
+                    LiveEffectHolder(node.intensity)
+                }.update(node.intensity)
+            }
         }
         runCatching {
             val composition = compositionCompiler.compile(
@@ -271,6 +310,9 @@ fun EditorShellScreen(
                 targetShortEdgePx = CompositionCompiler.DEFAULT_PREVIEW_SHORT_EDGE_PX,
                 liveAdjustmentLookup = { clipId ->
                     liveAdjustmentHolders[clipId]?.provider()
+                },
+                liveEffectLookup = { clipId, effectId ->
+                    liveEffectHolders[clipId to effectId]?.provider()
                 },
             )
             previewController.setComposition(
@@ -368,49 +410,85 @@ fun EditorShellScreen(
                 onRedo = viewModel::onRedo,
             )
 
-            // 4 & 5. Either CapCut Adjust Drawer OR Filmstrip Timeline + Tool Dock
-            if (showAdjustDrawer && selectedClip != null) {
-                AdjustDrawer(
-                    currentParams = selectedClip.adjustments,
-                    onLiveChange = { updated ->
-                        liveAdjustmentHolders
-                            .getOrPut(selectedClip.id) { LiveAdjustmentHolder(updated) }
-                            .update(updated)
-                    },
-                    onCommit = { updated ->
-                        viewModel.onUpdateClipAdjustments(selectedClip.id, updated)
-                    },
-                    onDismiss = { showAdjustDrawer = false },
-                )
-            } else {
-                FilmstripTimeline(
-                    clips = project?.videoClips.orEmpty(),
-                    selectedClipId = uiState.selectedClipId,
-                    currentPositionUs = currentPositionUs,
-                    totalDurationUs = totalDurationUs,
-                    isPlaying = isPlaying,
-                    isImporting = uiState.isImporting,
-                    thumbnailExtractor = thumbnailExtractor,
-                    onPausePlayback = previewController::pause,
-                    onSeekToUs = previewController::seekToUs,
-                    onScrubPositionChanged = { scrubPositionUs = it },
-                    onSelectClip = viewModel::onSelectClip,
-                    onTrimClip = viewModel::onTrimClip,
-                    onAddClipClick = ::launchVideoPicker,
-                    onAddAudioClick = { viewModel.showSnackbar(COMING_NEXT_STEP_MESSAGE) },
-                )
+            // 4 & 5. Active drawer (Adjust / Effects) OR Filmstrip Timeline + Tool Dock
+            when {
+                showAdjustDrawer && selectedClip != null -> {
+                    AdjustDrawer(
+                        currentParams = selectedClip.adjustments,
+                        onLiveChange = { updated ->
+                            liveAdjustmentHolders
+                                .getOrPut(selectedClip.id) { LiveAdjustmentHolder(updated) }
+                                .update(updated)
+                        },
+                        onCommit = { updated ->
+                            viewModel.onUpdateClipAdjustments(selectedClip.id, updated)
+                        },
+                        onDismiss = { showAdjustDrawer = false },
+                    )
+                }
 
-                EditorToolDock(
-                    hasSelectedClip = uiState.selectedClipId != null,
-                    aspectRatio = currentRatio,
-                    onBackClick = { viewModel.onSelectClip(null) },
-                    onEditClick = { viewModel.onSelectClipAtPosition(displayedPositionUs) },
-                    onSplitClick = { viewModel.onSplitAtPosition(displayedPositionUs) },
-                    onDeleteClick = viewModel::onDeleteSelectedClip,
-                    onAdjustClick = ::openAdjustDrawer,
-                    onRatioClick = viewModel::onCycleAspectRatio,
-                    onStubClick = { viewModel.showSnackbar(COMING_NEXT_STEP_MESSAGE) },
-                )
+                showEffectsDrawer && selectedClip != null -> {
+                    EffectsDrawer(
+                        appliedEffects = selectedClip.effects,
+                        onApplyEffect = { effectId, defaultIntensity ->
+                            liveEffectHolders
+                                .getOrPut(selectedClip.id to effectId) {
+                                    LiveEffectHolder(defaultIntensity)
+                                }
+                                .update(defaultIntensity)
+                            viewModel.onApplyOrToggleEffect(selectedClip.id, effectId, defaultIntensity)
+                        },
+                        onLiveIntensityChange = { effectId, intensity ->
+                            liveEffectHolders
+                                .getOrPut(selectedClip.id to effectId) {
+                                    LiveEffectHolder(intensity)
+                                }
+                                .update(intensity)
+                        },
+                        onCommitIntensity = { effectId, intensity ->
+                            viewModel.onUpdateEffectIntensity(selectedClip.id, effectId, intensity)
+                        },
+                        onRemoveEffect = { effectId ->
+                            viewModel.onRemoveEffect(selectedClip.id, effectId)
+                        },
+                        onClearAll = {
+                            viewModel.onClearClipEffects(selectedClip.id)
+                        },
+                        onDismiss = { showEffectsDrawer = false },
+                    )
+                }
+
+                else -> {
+                    FilmstripTimeline(
+                        clips = project?.videoClips.orEmpty(),
+                        selectedClipId = uiState.selectedClipId,
+                        currentPositionUs = currentPositionUs,
+                        totalDurationUs = totalDurationUs,
+                        isPlaying = isPlaying,
+                        isImporting = uiState.isImporting,
+                        thumbnailExtractor = thumbnailExtractor,
+                        onPausePlayback = previewController::pause,
+                        onSeekToUs = previewController::seekToUs,
+                        onScrubPositionChanged = { scrubPositionUs = it },
+                        onSelectClip = viewModel::onSelectClip,
+                        onTrimClip = viewModel::onTrimClip,
+                        onAddClipClick = ::launchVideoPicker,
+                        onAddAudioClick = { viewModel.showSnackbar(COMING_NEXT_STEP_MESSAGE) },
+                    )
+
+                    EditorToolDock(
+                        hasSelectedClip = uiState.selectedClipId != null,
+                        aspectRatio = currentRatio,
+                        onBackClick = { viewModel.onSelectClip(null) },
+                        onEditClick = { viewModel.onSelectClipAtPosition(displayedPositionUs) },
+                        onSplitClick = { viewModel.onSplitAtPosition(displayedPositionUs) },
+                        onDeleteClick = viewModel::onDeleteSelectedClip,
+                        onAdjustClick = ::openAdjustDrawer,
+                        onEffectsClick = ::openEffectsDrawer,
+                        onRatioClick = viewModel::onCycleAspectRatio,
+                        onStubClick = { viewModel.showSnackbar(COMING_NEXT_STEP_MESSAGE) },
+                    )
+                }
             }
         }
     }
@@ -651,6 +729,7 @@ private fun EditorToolDock(
     onSplitClick: () -> Unit,
     onDeleteClick: () -> Unit,
     onAdjustClick: () -> Unit,
+    onEffectsClick: () -> Unit,
     onRatioClick: () -> Unit,
     onStubClick: () -> Unit,
 ) {
@@ -689,13 +768,13 @@ private fun EditorToolDock(
             DockToolItem(
                 icon = Icons.Rounded.AutoAwesome,
                 label = "Effects",
-                onClick = onStubClick,
+                onClick = onEffectsClick,
             )
         } else {
             DockToolItem(icon = Icons.Rounded.ContentCut, label = "Edit", onClick = onEditClick)
             DockToolItem(icon = Icons.Rounded.MusicNote, label = "Audio", onClick = onStubClick)
             DockToolItem(icon = Icons.Rounded.TextFields, label = "Text", onClick = onStubClick)
-            DockToolItem(icon = Icons.Rounded.AutoAwesome, label = "Effects", onClick = onStubClick)
+            DockToolItem(icon = Icons.Rounded.AutoAwesome, label = "Effects", onClick = onEffectsClick)
             DockToolItem(icon = Icons.Rounded.Tune, label = "Adjust", onClick = onAdjustClick)
             DockToolItem(
                 icon = Icons.Rounded.AspectRatio,

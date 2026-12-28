@@ -13,7 +13,9 @@ import com.yourorg.appname.core.model.AdjustmentParams
 import com.yourorg.appname.core.model.AspectRatio
 import com.yourorg.appname.core.model.Project
 import com.yourorg.appname.core.model.VideoClip
+import com.yourorg.appname.core.shaders.BuiltInEffectRegistry
 import com.yourorg.appname.core.shaders.ColorAdjustmentEffect
+import com.yourorg.appname.core.shaders.EffectRegistry
 
 /**
  * Compiles an immutable [Project] into a Media3 [Composition].
@@ -28,6 +30,8 @@ class CompositionCompiler {
         project: Project,
         targetShortEdgePx: Int = DEFAULT_PREVIEW_SHORT_EDGE_PX,
         liveAdjustmentLookup: ((clipId: String) -> (() -> AdjustmentParams)?)? = null,
+        liveEffectLookup: ((clipId: String, effectId: String) -> (() -> Float)?)? = null,
+        effectRegistry: EffectRegistry = BuiltInEffectRegistry,
         perClipVideoEffects: (VideoClip) -> List<Effect> = { emptyList() },
     ): Composition? {
         if (project.videoClips.isEmpty()) return null
@@ -58,6 +62,25 @@ class CompositionCompiler {
 
             val clipEffects = buildList {
                 add(colorEffect)
+                clip.effects.forEach { effectNode ->
+                    val liveIntensityProvider = liveEffectLookup?.invoke(clip.id, effectNode.effectId)
+                    val effect = if (liveIntensityProvider != null) {
+                        effectRegistry.createEffect(
+                            effectId = effectNode.effectId,
+                            intensityProvider = liveIntensityProvider,
+                            skipWhenZero = false,
+                        )
+                    } else {
+                        effectRegistry.createEffect(
+                            effectId = effectNode.effectId,
+                            intensityProvider = { effectNode.intensity },
+                            skipWhenZero = true,
+                        )
+                    }
+                    if (effect != null) {
+                        add(effect)
+                    }
+                }
                 addAll(perClipVideoEffects(clip))
             }
 

@@ -9,6 +9,7 @@ import com.yourorg.appname.core.engine.MediaMetadataReader
 import com.yourorg.appname.core.engine.ProjectRepository
 import com.yourorg.appname.core.model.AdjustmentParams
 import com.yourorg.appname.core.model.AspectRatio
+import com.yourorg.appname.core.model.EffectNode
 import com.yourorg.appname.core.model.Project
 import com.yourorg.appname.core.model.TimelineOperations
 import com.yourorg.appname.core.model.UndoRedoStack
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
+import kotlin.math.abs
 
 class EditorViewModel(
     private val projectId: String,
@@ -199,6 +201,64 @@ class EditorViewModel(
     ) {
         val current = _uiState.value.project ?: return
         val updated = TimelineOperations.updateClipAdjustments(current, clipId, adjustments)
+        if (updated == current) return
+        applyEdit(updated, selectedClipId = clipId)
+    }
+
+    fun onApplyOrToggleEffect(
+        clipId: String,
+        effectId: String,
+        intensity: Float,
+    ) {
+        val current = _uiState.value.project ?: return
+        val clip = current.videoClips.firstOrNull { it.id == clipId } ?: return
+        val alreadyApplied = clip.effects.any { it.effectId == effectId }
+        val updated = if (alreadyApplied) {
+            TimelineOperations.removeClipEffect(current, clipId, effectId)
+        } else {
+            val node = EffectNode(
+                id = idGenerator(),
+                effectId = effectId,
+                intensity = intensity.coerceIn(0f, 1f),
+            )
+            TimelineOperations.setClipEffect(current, clipId, node)
+        }
+        if (updated == current) return
+        applyEdit(updated, selectedClipId = clipId)
+    }
+
+    fun onUpdateEffectIntensity(
+        clipId: String,
+        effectId: String,
+        intensity: Float,
+    ) {
+        val current = _uiState.value.project ?: return
+        val clip = current.videoClips.firstOrNull { it.id == clipId } ?: return
+        val existing = clip.effects.firstOrNull { it.effectId == effectId } ?: return
+        val clamped = intensity.coerceIn(0f, 1f)
+        if (abs(existing.intensity - clamped) < 0.0001f) return
+        val updated = TimelineOperations.setClipEffect(
+            current,
+            clipId,
+            existing.copy(intensity = clamped),
+        )
+        if (updated == current) return
+        applyEdit(updated, selectedClipId = clipId)
+    }
+
+    fun onRemoveEffect(
+        clipId: String,
+        effectId: String,
+    ) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.removeClipEffect(current, clipId, effectId)
+        if (updated == current) return
+        applyEdit(updated, selectedClipId = clipId)
+    }
+
+    fun onClearClipEffects(clipId: String) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.clearClipEffects(current, clipId)
         if (updated == current) return
         applyEdit(updated, selectedClipId = clipId)
     }
