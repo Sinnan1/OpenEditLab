@@ -2,6 +2,23 @@ package com.yourorg.appname.feature.editor
 
 import android.app.ActivityManager
 import android.content.Context
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.foundation.ScrollState
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
+import androidx.activity.compose.BackHandler
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -154,9 +171,15 @@ private val EditorBorder = Color(0xFF282832)
 private val EditorAccent = Color(0xFF00D1FF)
 private val EditorOnAccent = Color(0xFF061318)
 private val EditorTextPrimary = Color(0xFFF4F4F7)
-private val EditorTextMuted = Color(0xFF8A8A98)
-private val EditorTextDisabled = Color(0xFF4A4A55)
+private val EditorTextMuted = Color(0xFFABAEBB)
+private val EditorTextDisabled = Color(0xFF686A78)
 private val EditorDanger = Color(0xFFFF5C5C)
+
+/** Retain the active editor across rotation, but discard its history on exit. */
+internal class EditorSession : ViewModel(), ViewModelStoreOwner {
+    override val viewModelStore = ViewModelStore()
+    override fun onCleared() = viewModelStore.clear()
+}
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -183,7 +206,9 @@ fun EditorShellScreen(
         )
     }
     val audioBeatAnalyzer = remember(context) { AudioBeatAnalyzer(context) }
+    val session: EditorSession = viewModel()
     val viewModel: EditorViewModel = viewModel(
+        viewModelStoreOwner = session,
         key = projectId,
         factory = EditorViewModel.factory(
             projectId = projectId,
@@ -253,6 +278,21 @@ fun EditorShellScreen(
 
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+    var leaving by remember { mutableStateOf(false) }
+    fun exitEditor() {
+        if (leaving) return
+        leaving = true
+        previewController.pause()
+        coroutineScope.launch {
+            if (viewModel.saveBeforeExit()) {
+                session.viewModelStore.clear()
+                onNavigateBack()
+            } else {
+                leaving = false
+            }
+        }
+    }
+    BackHandler(onBack = ::exitEditor)
 
     val pickFontLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -722,13 +762,10 @@ fun EditorShellScreen(
             // 1. Top Bar (48dp)
             EditorTopBar(
                 title = project?.name ?: "Untitled Project",
+                saveStatus = uiState.saveStatus,
                 exportPreset = uiState.exportPreset,
                 hasClips = hasClips,
-                onClose = {
-                    previewController.pause()
-                    viewModel.flushSave()
-                    onNavigateBack()
-                },
+                onClose = ::exitEditor,
                 onToggleResolution = viewModel::onToggleExportPreset,
                 onExportClick = ::openExportAndStart,
             )
@@ -1294,6 +1331,7 @@ fun EditorShellScreen(
 @Composable
 private fun EditorTopBar(
     title: String,
+    saveStatus: SaveStatus,
     exportPreset: ExportPreset,
     hasClips: Boolean,
     onClose: () -> Unit,
@@ -1315,17 +1353,35 @@ private fun EditorTopBar(
             )
         }
 
-        Text(
-            text = title,
-            color = EditorTextPrimary.copy(alpha = 0.85f),
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = 4.dp),
-        )
+        Row(
+            modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = title,
+                modifier = Modifier.weight(1f, fill = false),
+                color = EditorTextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (saveStatus != SaveStatus.IDLE) {
+                Text(
+                    text = saveStatus.label,
+                    color = when (saveStatus) {
+                        SaveStatus.FAILED -> EditorDanger
+                        SaveStatus.SAVING -> EditorAccent
+                        else -> EditorTextMuted
+                    },
+                    fontSize = 11.sp,
+                    lineHeight = 13.sp,
+                    maxLines = 1,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+        }
 
         Surface(
             modifier = Modifier
@@ -1413,11 +1469,18 @@ private fun EditorPreviewViewport(
                 .background(Color(0xFF0A0A0D))
                 .border(1.dp, EditorBorder)
                 .then(
-                    if (!hasClips) Modifier.clickable(onClick = onEmptyTap) else Modifier,
+                    if (!hasClips) Modifier.clickable(
+                        onClickLabel = "Choose videos", role = Role.Button, onClick = onEmptyTap,
+                    ) else Modifier,
                 ),
             contentAlignment = Alignment.Center,
         ) {
             if (hasClips) {
+                // A paused SurfaceView can retain the previous drawer's buffer size.
+                LaunchedEffect(constraints.maxWidth, constraints.maxHeight) {
+                    withFrameNanos { }
+                    previewController.refreshCurrentFrameThrottled()
+                }
                 // Keying PlayerSurface by aspectRatio forces clean SurfaceHolder recreation when
                 // cycling 16:9 / 1:1 / 9:16 so framing never gets stuck in a corner while paused.
                 key(aspectRatio) {
@@ -1731,19 +1794,19 @@ private fun EditorPreviewViewport(
                     Icon(
                         imageVector = Icons.Rounded.Add,
                         contentDescription = null,
-                        tint = EditorTextMuted,
+                        tint = EditorAccent,
                         modifier = Modifier.size(28.dp),
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Tap + to add clips",
-                        color = EditorTextMuted,
+                        text = "Tap here to add video",
+                        color = EditorTextPrimary,
                         fontSize = 13.sp,
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = "${aspectRatio.widthRatio}:${aspectRatio.heightRatio}",
-                        color = EditorTextDisabled,
+                        color = EditorTextMuted,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                     )
@@ -1797,19 +1860,40 @@ private fun EditorTransportBar(
             horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onUndo, enabled = canUndo, modifier = Modifier.size(36.dp)) {
+            val haptic = LocalHapticFeedback.current
+            val undoTint by animateColorAsState(
+                if (canUndo) EditorAccent else EditorTextDisabled, tween(140), label = "Undo availability",
+            )
+            val redoTint by animateColorAsState(
+                if (canRedo) EditorAccent else EditorTextDisabled, tween(140), label = "Redo availability",
+            )
+            IconButton(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onUndo()
+                },
+                enabled = canUndo,
+                modifier = Modifier.size(36.dp),
+            ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.Undo,
                     contentDescription = "Undo",
-                    tint = if (canUndo) EditorTextPrimary else EditorTextDisabled,
+                    tint = undoTint,
                     modifier = Modifier.size(20.dp),
                 )
             }
-            IconButton(onClick = onRedo, enabled = canRedo, modifier = Modifier.size(36.dp)) {
+            IconButton(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onRedo()
+                },
+                enabled = canRedo,
+                modifier = Modifier.size(36.dp),
+            ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.Redo,
                     contentDescription = "Redo",
-                    tint = if (canRedo) EditorTextPrimary else EditorTextDisabled,
+                    tint = redoTint,
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -1855,12 +1939,15 @@ private fun EditorToolDock(
     onLyricStyleClick: () -> Unit,
     onRatioClick: () -> Unit,
 ) {
+    // Keep the first tool visible when switching layers, without resetting on ordinary edits.
+    val scroll = androidx.compose.runtime.key(selection::class, toolbarMode) { rememberScrollState() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(64.dp)
             .background(EditorDockBg)
-            .horizontalScroll(rememberScrollState())
+            .scrollHints(scroll, EditorDockBg)
+            .horizontalScroll(scroll)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -2053,19 +2140,23 @@ private fun DockToolItem(
     onClick: () -> Unit,
     tint: Color = EditorTextPrimary,
 ) {
+    val haptic = LocalHapticFeedback.current
     Column(
         modifier = Modifier
             .width(64.dp)
             .fillMaxHeight()
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
             .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = label,
+            contentDescription = null,
             tint = tint,
             modifier = Modifier.size(22.dp),
         )
@@ -2079,6 +2170,39 @@ private fun DockToolItem(
         )
     }
 }
+
+/** Draw over the scroll viewport so edge hints never consume taps or change tool positions. */
+internal fun Modifier.scrollHints(
+    scroll: ScrollState,
+    surface: Color,
+    outside: Boolean = false,
+) = drawWithContent {
+    drawContent()
+    val rtl = layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl
+    fun edge(right: Boolean) {
+        val width = 19.dp.toPx()
+        val x = if (right) size.width else 0f
+        val direction = if (right) -1f else 1f
+        drawRect(
+            brush = Brush.horizontalGradient(
+                listOf(surface, surface.copy(alpha = 0f)), startX = x, endX = x + direction * width,
+            ),
+            topLeft = Offset(if (right) x - width else x, 0f),
+            size = Size(width, size.height),
+        )
+        val inset = if (outside) -9.dp.toPx() else 4.dp.toPx()
+        val tip = Offset(x + direction * inset, center.y)
+        for (sign in listOf(-1f, 1f)) {
+            drawLine(
+                EditorAccent, tip, tip + Offset(direction * 4.dp.toPx(), sign * 5.dp.toPx()),
+                strokeWidth = 1.7.dp.toPx(), cap = StrokeCap.Round,
+            )
+        }
+    }
+    if (scroll.canScrollBackward) edge(rtl)
+    if (scroll.canScrollForward) edge(!rtl)
+}
+
 
 private fun findCardinalSnapAngle(degrees: Float): Float? {
     val cardinals = floatArrayOf(0f, 90f, -90f, 180f, -180f)

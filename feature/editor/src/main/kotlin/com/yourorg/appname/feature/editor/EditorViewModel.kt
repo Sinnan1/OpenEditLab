@@ -30,10 +30,10 @@ import com.yourorg.appname.core.model.VideoClip
 import com.yourorg.appname.core.model.VideoTransform
 import com.yourorg.appname.core.overlays.FontRegistry
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -58,7 +58,8 @@ class EditorViewModel(
     private val undoRedoStack = UndoRedoStack<Project>()
     private var autoSaveJob: Job? = null
     private var lyricsJob: Job? = null
-    private var hasUnsavedChanges = false
+    private var pendingSave: Project? = null
+    private var writer: Job? = null
 
     private val _uiState = MutableStateFlow(
         EditorUiState(
@@ -146,16 +147,16 @@ class EditorViewModel(
 
     fun onImportVideoUris(uriStrings: List<String>) {
         if (uriStrings.isEmpty()) return
-        val currentProject = _uiState.value.project ?: return
+        if (_uiState.value.project == null) return
 
         viewModelScope.launch {
             _uiState.update { it.copy(isImporting = true) }
-            var updated = currentProject
-            var addedCount = 0
+            val clips = mutableListOf<VideoClip>()
             var failedCount = 0
 
             for (uriString in uriStrings) {
                 val metadata = runCatching { metadataReader.readVideoMetadata(uriString) }.getOrNull()
+                coroutineContext.ensureActive()
                 if (metadata == null || metadata.durationUs <= 0L) {
                     failedCount++
                     continue
@@ -171,11 +172,13 @@ class EditorViewModel(
                     rotationDegrees = metadata.rotationDegrees,
                     hasAudio = metadata.hasAudio,
                 )
-                updated = TimelineOperations.appendClip(updated, clip)
-                addedCount++
+                clips += clip
             }
 
+            val addedCount = clips.size
             if (addedCount > 0) {
+                val latest = _uiState.value.project ?: return@launch
+                val updated = clips.fold(latest, TimelineOperations::appendClip)
                 val timestamped = updated.copy(updatedAtEpochMs = clockEpochMs())
                 undoRedoStack.push(timestamped)
                 _uiState.update {
@@ -995,7 +998,7 @@ class EditorViewModel(
                         LyricGenerationMode.TRANSLATE_TO_ENGLISH ->
                             "Translated ${result.cues.size} English line(s)"
                         LyricGenerationMode.BILINGUAL_ORIGINAL_AND_ENGLISH ->
-                            "Generated ${result.cues.size} bilingual lyric line(s)"
+                            bilingualSummary(result.cues)
                     }
                     result.hadRawNonSpeechOutput ->
                         "Only instrumental music detected in this range — try sliding Song Part to where vocals begin."
@@ -1293,7 +1296,10 @@ class EditorViewModel(
         val nextSelection = validateSelection(_uiState.value.selection, restored)
         _uiState.update {
             it.copy(
-                project = restored,
+                project = restored.copy(
+                    name = it.project?.name ?: restored.name,
+                    updatedAtEpochMs = clockEpochMs(),
+                ),
                 selection = nextSelection,
                 canUndo = undoRedoStack.canUndo,
                 canRedo = undoRedoStack.canRedo,
@@ -1307,7 +1313,10 @@ class EditorViewModel(
         val nextSelection = validateSelection(_uiState.value.selection, restored)
         _uiState.update {
             it.copy(
-                project = restored,
+                project = restored.copy(
+                    name = it.project?.name ?: restored.name,
+                    updatedAtEpochMs = clockEpochMs(),
+                ),
                 selection = nextSelection,
                 canUndo = undoRedoStack.canUndo,
                 canRedo = undoRedoStack.canRedo,
@@ -1328,34 +1337,54 @@ class EditorViewModel(
         _uiState.update { it.copy(errorMessage = null) }
     }
 
+    // Only the debounce timer is cancellable. A write owns its snapshot until
+    // the repository acknowledges it, even if the editor is being cleared.
     fun flushSave() {
         autoSaveJob?.cancel()
         autoSaveJob = null
-        val snapshot = _uiState.value.project ?: return
-        if (!hasUnsavedChanges) return
-        hasUnsavedChanges = false
-        viewModelScope.launch {
-            runCatching { projectRepository.saveProject(snapshot) }
-                .onFailure { error ->
-                    hasUnsavedChanges = true
-                    _uiState.update {
-                        it.copy(errorMessage = error.message ?: "Failed to save project")
+        if (pendingSave == null || writer?.isActive == true) return
+        _uiState.update { it.copy(saveStatus = SaveStatus.SAVING) }
+        writer = CoroutineScope(Dispatchers.Main.immediate).launch {
+            var failedSnapshot: Project? = null
+            while (true) {
+                val snapshot = pendingSave ?: break
+                try {
+                    projectRepository.saveProject(snapshot)
+                    if (pendingSave === snapshot) {
+                        pendingSave = null
+                        _uiState.update { it.copy(saveStatus = SaveStatus.SAVED) }
                     }
+                    failedSnapshot = null
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    if (pendingSave !== snapshot) continue
+                    if (failedSnapshot === snapshot) {
+                        _uiState.update {
+                            it.copy(
+                                saveStatus = SaveStatus.FAILED,
+                                errorMessage = "Project not saved. Check storage and try again.",
+                            )
+                        }
+                        break
+                    }
+                    failedSnapshot = snapshot
+                    delay(AUTO_SAVE_DEBOUNCE_MS)
                 }
+            }
         }
+    }
+
+    suspend fun saveBeforeExit(): Boolean {
+        flushSave()
+        writer?.join()
+        return pendingSave == null
     }
 
     override fun onCleared() {
         lyricsGenerator?.cancelActiveInference()
         lyricsJob?.cancel()
-        autoSaveJob?.cancel()
-        val snapshot = _uiState.value.project
-        if (hasUnsavedChanges && snapshot != null) {
-            hasUnsavedChanges = false
-            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                runCatching { projectRepository.saveProject(snapshot) }
-            }
-        }
+        flushSave()
         super.onCleared()
     }
 
@@ -1392,20 +1421,13 @@ class EditorViewModel(
     }
 
     private fun scheduleAutoSave() {
-        hasUnsavedChanges = true
+        pendingSave = _uiState.value.project
+        _uiState.update { it.copy(saveStatus = SaveStatus.SAVING) }
         autoSaveJob?.cancel()
         autoSaveJob = viewModelScope.launch {
             delay(AUTO_SAVE_DEBOUNCE_MS)
-            val snapshot = _uiState.value.project ?: return@launch
-            if (!hasUnsavedChanges) return@launch
-            hasUnsavedChanges = false
-            runCatching { projectRepository.saveProject(snapshot) }
-                .onFailure { error ->
-                    hasUnsavedChanges = true
-                    _uiState.update {
-                        it.copy(errorMessage = error.message ?: "Failed to save project")
-                    }
-                }
+            autoSaveJob = null
+            flushSave()
         }
     }
 

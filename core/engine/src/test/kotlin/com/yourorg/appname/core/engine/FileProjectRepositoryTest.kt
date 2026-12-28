@@ -2,6 +2,8 @@ package com.yourorg.appname.core.engine
 
 import com.yourorg.appname.core.model.AspectRatio
 import com.yourorg.appname.core.model.VideoClip
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,6 +19,44 @@ class FileProjectRepositoryTest {
 
     @get:Rule
     val tempFolder = TemporaryFolder()
+
+    @Test
+    fun parallelWritesAndRenameProduceOneCompleteProject() = runTest {
+        val repo = FileProjectRepository(tempFolder.root)
+        val original = repo.createProject("Old", AspectRatio.SQUARE_1_1)
+        coroutineScope {
+            repeat(12) {
+                launch {
+                    repo.saveProject(original.copy(aspectRatio = AspectRatio.LANDSCAPE_16_9))
+                }
+            }
+            launch { repo.renameProject(original.id, "New") }
+        }
+        val saved = repo.loadProject(original.id)!!
+        assertEquals("New", saved.name)
+        assertEquals(AspectRatio.LANDSCAPE_16_9, saved.aspectRatio)
+    }
+
+    @Test
+    fun staleEditorCannotUndoRename() = runTest {
+        val repo = FileProjectRepository(tempFolder.root)
+        val old = repo.createProject("Old", AspectRatio.SQUARE_1_1)
+        repo.renameProject(old.id, "New")
+        repo.saveProject(old.copy(aspectRatio = AspectRatio.PORTRAIT_9_16))
+        val saved = repo.loadProject(old.id)!!
+        assertEquals("New", saved.name)
+        assertEquals(AspectRatio.PORTRAIT_9_16, saved.aspectRatio)
+    }
+
+    @Test
+    fun pendingSaveCannotResurrectDeletedProject() = runTest {
+        val repo = FileProjectRepository(tempFolder.root)
+        val old = repo.createProject("Old", AspectRatio.SQUARE_1_1)
+        repo.deleteProject(old.id)
+        runCatching { repo.saveProject(old) }
+        assertNull(repo.loadProject(old.id))
+        assertFalse(File(tempFolder.root, old.id).exists())
+    }
 
     @Test
     fun createSaveLoadRenameListDeleteLifecycle() = runTest {

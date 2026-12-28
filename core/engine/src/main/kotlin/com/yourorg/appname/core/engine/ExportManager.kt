@@ -17,6 +17,10 @@ import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import com.yourorg.appname.core.model.Project
 import com.yourorg.appname.core.overlays.FontRegistry
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import com.yourorg.appname.core.overlays.OverlayBitmapCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -65,6 +69,7 @@ class ExportManager(context: Context) {
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var activeTransformer: Transformer? = null
+    private var publication: Job? = null
     private var activeTempFile: File? = null
     private var progressJob: Job? = null
     private val progressHolder = ProgressHolder()
@@ -103,20 +108,28 @@ class ExportManager(context: Context) {
 
         val timestamp = System.currentTimeMillis()
         val displayName = "${sanitizeFileName(project.name)}_${preset.label}_$timestamp.mp4"
-        val tempFile = File(exportsDir, "tmp_$timestamp.mp4")
+        val tempFile = File(exportsDir, "tmp_${java.util.UUID.randomUUID()}.mp4")
         activeTempFile = tempFile
         _state.value = ExportState.Exporting(progressPercent = 0)
 
         val listener = object : Transformer.Listener {
             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                if (activeTempFile !== tempFile || activeTransformer == null) return
                 stopProgressPolling()
                 activeTransformer = null
-                mainScope.launch {
-                    val published = withContext(Dispatchers.IO) {
-                        publishToGallery(tempFile, displayName)
+                publication = mainScope.launch {
+                    val published = try {
+                        publishSafely { rollback ->
+                            withContext(Dispatchers.IO) {
+                                publishToGallery(tempFile, displayName, rollback)
+                            }
+                        }
+                    } finally {
+                        cleanupTempFile(tempFile)
                     }
-                    cleanupTempFile(tempFile)
+                    if (activeTempFile !== tempFile) return@launch
                     activeTempFile = null
+                    publication = null
                     if (published != null) {
                         _state.value = ExportState.Success(
                             displayName = displayName,
@@ -133,6 +146,7 @@ class ExportManager(context: Context) {
                 exportResult: ExportResult,
                 exportException: ExportException,
             ) {
+                if (activeTempFile !== tempFile || activeTransformer == null) return
                 stopProgressPolling()
                 activeTransformer = null
                 cleanupTempFile(tempFile)
@@ -170,8 +184,11 @@ class ExportManager(context: Context) {
         val tempFile = activeTempFile
         activeTempFile = null
 
+        val publishing = publication
+        publication = null
+        publishing?.cancel()
         runCatching { transformer?.cancel() }
-        cleanupTempFile(tempFile)
+        if (publishing == null) cleanupTempFile(tempFile)
         _state.value = ExportState.Idle
     }
 
@@ -210,7 +227,11 @@ class ExportManager(context: Context) {
         progressJob = null
     }
 
-    private fun publishToGallery(sourceFile: File, displayName: String): Uri? {
+    private suspend fun publishToGallery(
+        sourceFile: File,
+        displayName: String,
+        rollback: (() -> Unit) -> Unit,
+    ): Uri? {
         if (!sourceFile.exists() || sourceFile.length() <= 0L) return null
 
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -226,40 +247,37 @@ class ExportManager(context: Context) {
             }
             val itemUri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
                 ?: return null
-            try {
-                val out = resolver.openOutputStream(itemUri) ?: error("Could not open output stream")
-                out.use { dst ->
-                    FileInputStream(sourceFile).use { src ->
-                        src.copyTo(dst)
-                    }
-                }
-                val doneValues = ContentValues().apply {
-                    put(MediaStore.Video.Media.IS_PENDING, 0)
-                }
-                resolver.update(itemUri, doneValues, null, null)
-                itemUri
-            } catch (_: Exception) {
-                runCatching { resolver.delete(itemUri, null, null) }
-                null
-            }
+            rollback { resolver.delete(itemUri, null, null) }
+            val out = resolver.openOutputStream(itemUri) ?: error("Could not open output stream")
+            out.use { copyVideo(sourceFile, it) }
+            currentCoroutineContext().ensureActive()
+            val doneValues = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
+            check(resolver.update(itemUri, doneValues, null, null) == 1)
+            itemUri
         } else {
             val baseDir = appContext.getExternalFilesDir(Environment.DIRECTORY_MOVIES)
                 ?: return null
             val targetDir = File(baseDir, GALLERY_SUBDIR)
             if (!targetDir.exists() && !targetDir.mkdirs()) return null
             val destFile = File(targetDir, displayName)
-            try {
-                FileInputStream(sourceFile).use { src ->
-                    FileOutputStream(destFile).use { dst ->
-                        src.copyTo(dst)
-                        dst.flush()
-                        dst.fd.sync()
-                    }
-                }
-                Uri.fromFile(destFile)
-            } catch (_: Exception) {
-                destFile.delete()
-                null
+            rollback { destFile.delete() }
+            FileOutputStream(destFile).use { dst ->
+                copyVideo(sourceFile, dst)
+                dst.flush()
+                dst.fd.sync()
+            }
+            Uri.fromFile(destFile)
+        }
+    }
+
+    private suspend fun copyVideo(source: File, output: java.io.OutputStream) {
+        val buffer = ByteArray(64 * 1024)
+        FileInputStream(source).use { input ->
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val count = input.read(buffer)
+                if (count < 0) break
+                output.write(buffer, 0, count)
             }
         }
     }
@@ -282,5 +300,27 @@ class ExportManager(context: Context) {
         private const val EXPORTS_DIR_NAME = "exports"
         private const val GALLERY_SUBDIR = "APP_NAME"
         private const val PROGRESS_POLL_INTERVAL_MS = 100L
+    }
+}
+
+/** Keep rollback registered until the IO result reaches the owning coroutine. */
+internal suspend fun <T> publishSafely(
+    publish: suspend (registerRollback: (() -> Unit) -> Unit) -> T?,
+): T? {
+    var rollback: (() -> Unit)? = null
+    try {
+        val result = publish { rollback = it }
+        currentCoroutineContext().ensureActive()
+        if (result != null) rollback = null
+        return result
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        currentCoroutineContext().ensureActive()
+        return null
+    } finally {
+        rollback?.let { cleanup ->
+            withContext(NonCancellable + Dispatchers.IO) { runCatching(cleanup) }
+        }
     }
 }

@@ -65,6 +65,120 @@ class EditorViewModelTest {
     )
 
     @Test
+    fun bilingualFeedbackCountsOnlyLinesWithEnglishText() {
+        val line = LyricCue("a", "Hola", 0, 100, translatedText = "Hello")
+        val partial = listOf(line, line.copy(id = "b", translatedText = " "))
+        assertEquals("1 of 2 lines translated. Tap the pencil to add missing English.", bilingualSummary(partial))
+        assertEquals("1 bilingual line generated", bilingualSummary(listOf(line)))
+    }
+
+    @Test
+    fun closingSessionDiscardsHistoryAndReloadsRenamedProject() = runTest {
+        val repo = createSeededRepo(emptyProject())
+        val session = EditorSession()
+        val factory = EditorViewModel.factory("proj-1", repo, FakeMediaMetadataReader(emptyMap()))
+        val provider = androidx.lifecycle.ViewModelProvider(session, factory)
+        val first = provider["proj-1", EditorViewModel::class.java]
+        advanceUntilIdle()
+        first.onCycleAspectRatio()
+        assertTrue(first.saveBeforeExit())
+        session.viewModelStore.clear()
+        repo.seed(repo.loadProject("proj-1")!!.copy(name = "Renamed"))
+        val reopened = provider["proj-1", EditorViewModel::class.java]
+        advanceUntilIdle()
+        assertTrue(first !== reopened)
+        assertEquals("Renamed", reopened.uiState.value.project?.name)
+        assertFalse(reopened.uiState.value.canUndo)
+        session.viewModelStore.clear()
+    }
+
+    @Test
+    fun undoAndRedoUseCurrentSaveTime() = runTest {
+        val repo = createSeededRepo(emptyProject())
+        var now = 2000L
+        val vm = EditorViewModel("proj-1", repo, FakeMediaMetadataReader(emptyMap()), clockEpochMs = { now })
+        advanceUntilIdle()
+        vm.onCycleAspectRatio()
+        now = 3000L
+        vm.onUndo()
+        assertTrue(vm.saveBeforeExit())
+        assertEquals(now, repo.loadProject("proj-1")?.updatedAtEpochMs)
+        now = 4000L
+        vm.onRedo()
+        assertTrue(vm.saveBeforeExit())
+        assertEquals(now, repo.loadProject("proj-1")?.updatedAtEpochMs)
+    }
+
+    @Test
+    fun exitWaitsForLatestEditAndKeepsFailedSaveRetryable() = runTest {
+        val repo = createSeededRepo(emptyProject()).apply { writeDelay = 50L }
+        val vm = editor(repo)
+        advanceUntilIdle()
+        assertEquals(SaveStatus.IDLE, vm.uiState.value.saveStatus)
+        vm.onCycleAspectRatio()
+        vm.flushSave()
+        advanceTimeBy(1L)
+        vm.onCycleAspectRatio()
+        assertEquals(SaveStatus.SAVING, vm.uiState.value.saveStatus)
+        assertTrue(vm.saveBeforeExit())
+        assertEquals(SaveStatus.SAVED, vm.uiState.value.saveStatus)
+        assertEquals(AspectRatio.SQUARE_1_1, repo.loadProject("proj-1")?.aspectRatio)
+        repo.failures = 2
+        vm.onUndo()
+        assertFalse(vm.saveBeforeExit())
+        assertEquals(SaveStatus.FAILED, vm.uiState.value.saveStatus)
+        assertTrue(vm.saveBeforeExit())
+        assertEquals(SaveStatus.SAVED, vm.uiState.value.saveStatus)
+        assertEquals(AspectRatio.LANDSCAPE_16_9, repo.loadProject("proj-1")?.aspectRatio)
+    }
+
+    private fun editor(repo: FakeProjectRepository) = EditorViewModel(
+        projectId = "proj-1",
+        projectRepository = repo,
+        metadataReader = FakeMediaMetadataReader(
+            mapOf("video" to VideoClipMetadata(2000000L, 1080, 1920, 0, true)),
+            readDelay = 50L,
+        ),
+    )
+
+    @Test
+    fun flushDuringWriteDoesNotCancelSave() = runTest {
+        val repo = createSeededRepo(emptyProject()).apply { writeDelay = 50L }
+        val vm = editor(repo)
+        advanceUntilIdle()
+        vm.onCycleAspectRatio()
+        advanceTimeBy(EditorViewModel.AUTO_SAVE_DEBOUNCE_MS + 1L)
+        vm.flushSave()
+        advanceUntilIdle()
+        assertEquals(AspectRatio.LANDSCAPE_16_9, repo.loadProject("proj-1")?.aspectRatio)
+    }
+
+    @Test
+    fun autosaveRetriesTransientFailure() = runTest {
+        val repo = createSeededRepo(emptyProject()).apply { failures = 1 }
+        val vm = editor(repo)
+        advanceUntilIdle()
+        vm.onCycleAspectRatio()
+        advanceUntilIdle()
+        assertEquals(AspectRatio.LANDSCAPE_16_9, repo.loadProject("proj-1")?.aspectRatio)
+    }
+
+    @Test
+    fun importPreservesEditsMadeWhileReadingMetadata() = runTest {
+        val repo = createSeededRepo(emptyProject())
+        val vm = editor(repo)
+        advanceUntilIdle()
+        vm.onImportVideoUris(listOf("video"))
+        advanceTimeBy(1L)
+        assertTrue(vm.uiState.value.isImporting)
+        vm.onCycleAspectRatio()
+        advanceUntilIdle()
+        val saved = repo.loadProject("proj-1")!!
+        assertEquals(1, saved.videoClips.size)
+        assertEquals(AspectRatio.LANDSCAPE_16_9, saved.aspectRatio)
+    }
+
+    @Test
     fun importVideosAppendsUpdatesDurationAndPersists() = runTest {
         val repo = createSeededRepo(emptyProject())
         val metadataReader = FakeMediaMetadataReader(
@@ -997,15 +1111,20 @@ class EditorViewModelTest {
     private class FakeMediaMetadataReader(
         private val map: Map<String, VideoClipMetadata>,
         private val audioMap: Map<String, AudioClipMetadata> = emptyMap(),
+        private val readDelay: Long = 0L,
     ) : MediaMetadataReader {
-        override suspend fun readVideoMetadata(uriString: String): VideoClipMetadata? =
-            map[uriString]
+        override suspend fun readVideoMetadata(uriString: String): VideoClipMetadata? {
+            kotlinx.coroutines.delay(readDelay)
+            return map[uriString]
+        }
 
         override suspend fun readAudioMetadata(uriString: String): AudioClipMetadata? =
             audioMap[uriString]
     }
 
     private class FakeProjectRepository : ProjectRepository {
+        var writeDelay = 0L
+        var failures = 0
         private val store = linkedMapOf<String, Project>()
 
         fun seed(project: Project) {
@@ -1031,6 +1150,11 @@ class EditorViewModelTest {
         override suspend fun loadProject(projectId: String): Project? = store[projectId]
 
         override suspend fun saveProject(project: Project) {
+            kotlinx.coroutines.delay(writeDelay)
+            if (failures > 0) {
+                failures--
+                error("disk unavailable")
+            }
             store[project.id] = project
         }
 

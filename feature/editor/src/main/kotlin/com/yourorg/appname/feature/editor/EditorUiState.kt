@@ -37,10 +37,24 @@ sealed interface TimelineSelection {
     data class TextOverlaySelection(val overlayId: String) : TimelineSelection
 }
 
+enum class SaveStatus(val label: String) {
+    IDLE(""), SAVING("Saving…"), SAVED("Saved"), FAILED("Not saved"),
+}
+
+internal fun bilingualSummary(cues: List<LyricCue>): String {
+    val count = cues.count { !it.translatedText.isNullOrBlank() }
+    return when {
+        count < cues.size -> "$count of ${cues.size} lines translated. Tap the pencil to add missing English."
+        count == 1 -> "1 bilingual line generated"
+        else -> "$count bilingual lines generated"
+    }
+}
+
 /** Immutable UI state for the CapCut-style Editor screen. */
 data class EditorUiState(
     val project: Project? = null,
     val isLoading: Boolean = true,
+    val saveStatus: SaveStatus = SaveStatus.IDLE,
     val selection: TimelineSelection = TimelineSelection.None,
     val bottomToolbarMode: BottomToolbarMode = BottomToolbarMode.ROOT,
     val canUndo: Boolean = false,

@@ -99,7 +99,6 @@ class MainActivity : ComponentActivity() {
                             projectsViewModel.refresh()
                             currentRoute = AppRoute.Projects
                         }
-                        BackHandler(onBack = navigateBack)
                         EditorShellScreen(
                             projectId = route.projectId,
                             repository = repository,

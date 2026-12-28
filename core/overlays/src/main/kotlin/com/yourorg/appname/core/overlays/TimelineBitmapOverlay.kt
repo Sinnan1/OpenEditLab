@@ -115,6 +115,8 @@ open class TimelineBitmapOverlay(
     private val fillTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
+    // StaticLayout keeps its paint until draw(). The stacked line has its own size and color.
+    private val translationTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val strokeTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeJoin = Paint.Join.ROUND
@@ -751,7 +753,7 @@ open class TimelineBitmapOverlay(
         val transColor = style.translationColorArgb.toInt()
         val transGapPx = if (showStackedTranslation) 6f * resolutionScale else 0f
         val transLayout = if (showStackedTranslation) {
-            fillTextPaint.apply {
+            translationTextPaint.apply {
                 this.typeface = typeface
                 textSize = transFontSizePx
                 color = transColor
@@ -762,7 +764,7 @@ open class TimelineBitmapOverlay(
                 clearShadowLayer()
                 maskFilter = null
             }
-            buildStaticLayout(translatedRaw, fillTextPaint, maxWidthPx, lineSpacingMult = 1.06f)
+            buildStaticLayout(translatedRaw, translationTextPaint, maxWidthPx, lineSpacingMult = 1.06f)
         } else {
             null
         }

@@ -276,14 +276,14 @@ class OfflineLyricsGenerator(
                                 onProgress(LyricsGenerationProgress.Translating((0.48f + p * 0.52f).coerceIn(0f, 1f)))
                             },
                             onPartialCues = { partialEnglish ->
-                                val liveMerged = LyricTranslationAligner.alignTranslationsToOriginalCues(
+                                val liveMerged = LyricTranslationAligner.alignGeneratedCues(
                                     originalCues = origPass.cues,
                                     translatedCues = partialEnglish,
                                 )
                                 onPartialCues(liveMerged)
                             },
                         )
-                        val merged = LyricTranslationAligner.alignTranslationsToOriginalCues(
+                        val merged = LyricTranslationAligner.alignGeneratedCues(
                             originalCues = origPass.cues,
                             translatedCues = transPass.cues,
                         )

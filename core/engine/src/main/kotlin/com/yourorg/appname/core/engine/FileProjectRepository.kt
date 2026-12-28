@@ -24,6 +24,13 @@ class FileProjectRepository(
     private val clockEpochMs: () -> Long = System::currentTimeMillis,
 ) : ProjectRepository {
 
+    // All mutations share a temp file per project. Serialize the full read/modify/write.
+    private val mutationLock = Any()
+
+    private suspend fun <T> mutate(block: () -> T): T = withContext(ioDispatcher) {
+        synchronized(mutationLock, block)
+    }
+
     override suspend fun listProjects(): List<ProjectSummary> = withContext(ioDispatcher) {
         if (!projectsRootDir.exists() || !projectsRootDir.isDirectory) {
             return@withContext emptyList()
@@ -40,7 +47,7 @@ class FileProjectRepository(
     override suspend fun createProject(
         name: String,
         aspectRatio: AspectRatio,
-    ): Project = withContext(ioDispatcher) {
+    ): Project = mutate {
         val now = clockEpochMs()
         val project = Project(
             id = UUID.randomUUID().toString(),
@@ -59,17 +66,24 @@ class FileProjectRepository(
         readProjectOrNull(projectFile)
     }
 
-    override suspend fun saveProject(project: Project): Unit = withContext(ioDispatcher) {
+    override suspend fun saveProject(project: Project): Unit = mutate {
         require(isValidProjectId(project.id)) { "Invalid project id: ${project.id}" }
-        writeProjectAtomically(project)
+        val stored = checkNotNull(readProjectOrNull(projectFileFor(project.id))) {
+            "Project deleted or unreadable"
+        }
+        // Only renameProject owns the name. Editor snapshots may predate a rename.
+        writeProjectAtomically(project.copy(
+            name = stored.name,
+            updatedAtEpochMs = maxOf(stored.updatedAtEpochMs, project.updatedAtEpochMs),
+        ))
     }
 
     override suspend fun renameProject(
         projectId: String,
         newName: String,
-    ): Project? = withContext(ioDispatcher) {
-        if (!isValidProjectId(projectId)) return@withContext null
-        val existing = readProjectOrNull(projectFileFor(projectId)) ?: return@withContext null
+    ): Project? = mutate {
+        if (!isValidProjectId(projectId)) return@mutate null
+        val existing = readProjectOrNull(projectFileFor(projectId)) ?: return@mutate null
         val updated = existing.copy(
             name = newName,
             updatedAtEpochMs = maxOf(clockEpochMs(), existing.updatedAtEpochMs),
@@ -78,11 +92,11 @@ class FileProjectRepository(
         updated
     }
 
-    override suspend fun deleteProject(projectId: String): Unit = withContext(ioDispatcher) {
-        if (!isValidProjectId(projectId)) return@withContext
+    override suspend fun deleteProject(projectId: String): Unit = mutate {
+        if (!isValidProjectId(projectId)) return@mutate
         val dir = projectDirFor(projectId)
         if (dir.exists()) {
-            dir.deleteRecursively()
+            check(dir.deleteRecursively()) { "Failed to delete project" }
         }
     }
 

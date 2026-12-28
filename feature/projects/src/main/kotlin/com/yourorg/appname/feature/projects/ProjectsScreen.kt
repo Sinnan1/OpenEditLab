@@ -393,7 +393,7 @@ private fun ProjectsEmptyState(modifier: Modifier = Modifier) {
             )
             Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = "Your offline projects will appear here",
+                text = "Tap New project to start editing offline",
                 color = ProjectsTextMuted,
                 fontSize = 14.sp,
             )

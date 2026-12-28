@@ -14,6 +14,41 @@ object LyricTranslationAligner {
     /** Maximum midpoint distance when falling back for slightly drifted segment boundaries. */
     const val MAX_MIDPOINT_FALLBACK_US: Long = 1_500_000L
 
+    /** Only fresh bilingual passes may adjust boundaries. Never retime existing captions. */
+    fun alignGeneratedCues(
+        originalCues: List<LyricCue>,
+        translatedCues: List<LyricCue>,
+    ): List<LyricCue> {
+        val aligned = alignTranslationsToOriginalCues(originalCues, translatedCues).toMutableList()
+        for (i in 1 until aligned.size) {
+            val left = aligned[i - 1]
+            val right = aligned[i]
+            if (left.endUs != right.startUs || right.words.isEmpty()) continue
+            val english = left.translatedText ?: continue
+            if (right.translatedText.isNullOrBlank() || !endsSentence(english)) continue
+            val split = left.words.indexOfLast { endsSentence(it.text) } + 1
+            if (split !in 1 until left.words.size) continue
+            if (left.words.count { endsSentence(it.text) } != english.split(' ').count(::endsSentence)) continue
+
+            // Whisper sometimes puts the next sentence's opening words at the end
+            // of a segment. Keep their original karaoke times with the next line.
+            val boundary = left.words[split].startUs
+            if (boundary <= left.startUs || left.endUs - boundary !in 1L..MAX_MIDPOINT_FALLBACK_US) continue
+            val first = left.words.take(split)
+            val second = left.words.drop(split) + right.words
+            aligned[i - 1] = left.copy(
+                text = first.joinToString(" ") { it.text }, words = first, endUs = boundary,
+            )
+            aligned[i] = right.copy(
+                text = second.joinToString(" ") { it.text }, words = second, startUs = boundary,
+            )
+        }
+        return aligned
+    }
+
+    private fun endsSentence(text: String): Boolean =
+        text.lastOrNull()?.let { it in ".!?。！？؟۔" } == true
+
     fun alignTranslationsToOriginalCues(
         originalCues: List<LyricCue>,
         translatedCues: List<LyricCue>,

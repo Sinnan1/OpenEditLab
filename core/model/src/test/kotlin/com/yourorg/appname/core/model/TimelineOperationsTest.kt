@@ -172,6 +172,14 @@ class TimelineOperationsTest {
     }
 
     @Test
+    fun correctingLyricsInvalidatesObsoleteWordTokens() {
+        val cue = LyricCue("line", "Wrong", 0L, 100L, listOf(LyricWord("Wrong", 0L, 100L)), "English")
+        val project = baseProject().copy(lyricCues = listOf(cue))
+        val edited = TimelineOperations.updateLyricCue(project, "line", "Correct", 0L, 100L)
+        assertEquals(cue.copy(text = "Correct", words = emptyList()), edited.lyricCues.single())
+    }
+
+    @Test
     fun setUpdateDeleteAndClearLyricCues() {
         val project = baseProject()
         val cue1 = LyricCue(id = "l1", text = "Hello", startUs = 0L, endUs = 1_500_000L)

@@ -7,6 +7,35 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class LyricTranslationAlignerTest {
+    @Test
+    fun generatedCaptionsMoveShortSentenceFragmentWithItsTranslation() {
+        val words = listOf(
+            LyricWord("familia.", 0, 5320000),
+            LyricWord("El", 5320000, 5500000),
+            LyricWord("cielo", 5500000, 5960000),
+            LyricWord("es", 6090000, 6300000),
+            LyricWord("azul.", 6300000, 7000000),
+        )
+        val source = listOf(
+            LyricCue("a", "familia. El cielo", 0, 5960000, words.take(3)),
+            LyricCue("b", "es azul.", 5960000, 7000000, words.drop(3)),
+        )
+        val english = listOf(
+            LyricCue("x", "family.", 0, 5320000),
+            LyricCue("y", "The sky is blue.", 5320000, 7000000),
+        )
+        val result = LyricTranslationAligner.alignGeneratedCues(source, english)
+        assertEquals("familia.", result[0].text)
+        assertEquals("El cielo es azul.", result[1].text)
+        assertEquals(5320000L, result[0].endUs)
+        assertEquals(result[0].endUs, result[1].startUs)
+        assertEquals(words, result.flatMap { it.words })
+        assertEquals("The sky is blue.", result[1].translatedText)
+        // The separate Translate EN action must keep existing edits and timestamps.
+        val existing = LyricTranslationAligner.alignTranslationsToOriginalCues(source, english)
+        assertEquals(source, existing.map { it.copy(translatedText = null) })
+    }
+
 
     @Test
     fun alignsByGreatestOverlapPreservingOriginalWordsAndJoinsMultipleSegments() {

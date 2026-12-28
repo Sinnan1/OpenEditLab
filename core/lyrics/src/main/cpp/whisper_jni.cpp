@@ -286,7 +286,9 @@ Java_com_yourorg_appname_core_lyrics_WhisperNative_transcribe(
     wparams.print_special = false;
     wparams.print_timestamps = false;
     wparams.translate = (translate_to_english == JNI_TRUE);
-    wparams.no_context = false;
+    // The model is cached across projects, silence-separated chunks and translation passes.
+    // Reset the decoder prompt for each independent input, keeping the loaded weights.
+    wparams.no_context = true;
     wparams.no_timestamps = false;
     wparams.token_timestamps = true;
     wparams.n_threads = num_threads > 0 ? num_threads : 2;

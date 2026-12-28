@@ -860,6 +860,8 @@ object TimelineOperations {
         val clampedEnd = newEndUs.coerceAtLeast(clampedStart)
         val updated = existing.copy(
             text = newText,
+            // Original word tokens would otherwise override the corrected line at render time.
+            words = if (newText == existing.text) existing.words else emptyList(),
             startUs = clampedStart,
             endUs = clampedEnd,
         )

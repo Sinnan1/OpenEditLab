@@ -2,6 +2,11 @@ package com.yourorg.appname.feature.editor
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -77,7 +82,7 @@ private val LyricsBorder = Color(0xFF282832)
 private val LyricsAccent = Color(0xFF00D1FF)
 private val LyricsOnAccent = Color(0xFF061318)
 private val LyricsTextPrimary = Color(0xFFF4F4F7)
-private val LyricsTextMuted = Color(0xFF8A8A98)
+private val LyricsTextMuted = Color(0xFFABAEBB)
 private val LyricsDanger = Color(0xFFFF5C5C)
 
 private data class LanguageOption(val code: String, val label: String)
@@ -127,6 +132,24 @@ fun LyricsDrawer(
 ) {
     var cueToEdit by remember { mutableStateOf<LyricCue?>(null) }
     var showModelMenu by remember { mutableStateOf(false) }
+    var showTimingHelp by remember { mutableStateOf(false) }
+    val feedback = LocalHapticFeedback.current
+    if (showTimingHelp) {
+        AlertDialog(
+            onDismissRequest = { showTimingHelp = false },
+            title = { Text("Caption timing") },
+            text = {
+                Text(
+                    "Fast mode uses Flash Attention to process audio efficiently.\n\n" +
+                        "Precise timing (DTW) matches each word to the audio more closely. " +
+                        "It takes longer and uses more memory.\n\n" +
+                        "Swipe the language row to find the DTW switch.",
+                )
+            },
+            confirmButton = { TextButton(onClick = { showTimingHelp = false }) { Text("Got it") } },
+        )
+    }
+
 
     val isBusy = generationState is LyricGenerationState.DownloadingModel ||
         generationState is LyricGenerationState.ExtractingAudio ||
@@ -313,7 +336,7 @@ fun LyricsDrawer(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = "Pick an offline Whisper model for this device",
+                    text = "Download a model once to create captions offline",
                     color = LyricsTextMuted,
                     fontSize = 12.sp,
                 )
@@ -493,24 +516,32 @@ fun LyricsDrawer(
                 }
 
                 Text(
-                    text = if (useDtwTiming) "DTW on" else "Flash Attn",
-                    color = LyricsTextMuted,
+                    text = if (useDtwTiming) "Precise timing  ⓘ" else "Fast timing  ⓘ",
+                    modifier = Modifier.clickable(role = Role.Button, onClickLabel = "Explain caption timing") {
+                        showTimingHelp = true
+                    }.padding(vertical = 8.dp),
+                    color = LyricsAccent,
                     fontSize = 11.sp,
                 )
             }
 
             // Language chips
+            val languages = rememberScrollState()
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                    .scrollHints(languages, LyricsDrawerBg, outside = true)
+                    .horizontalScroll(languages),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 LANGUAGE_OPTIONS.forEach { option ->
                     val selected = option.code == selectedLanguageCode
                     FilterChip(
                         selected = selected,
-                        onClick = { onSelectLanguage(option.code) },
+                        onClick = {
+                            if (!selected) feedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectLanguage(option.code)
+                        },
                         label = { Text(option.label, fontSize = 11.sp) },
                         colors = FilterChipDefaults.filterChipColors(
                             containerColor = LyricsSurface,
@@ -568,7 +599,7 @@ fun LyricsDrawer(
                 FilterChip(
                     selected = useDtwTiming,
                     onClick = onToggleUseDtw,
-                    label = { Text("DTW", fontSize = 11.sp) },
+                    label = { Text("Precise timing (DTW)", fontSize = 11.sp) },
                     colors = FilterChipDefaults.filterChipColors(
                         containerColor = LyricsSurface,
                         labelColor = LyricsTextMuted,
@@ -605,7 +636,11 @@ fun LyricsDrawer(
                             .weight(1f)
                             .clip(RoundedCornerShape(6.dp))
                             .background(if (selected) LyricsAccent.copy(alpha = 0.22f) else Color.Transparent)
-                            .clickable { onSelectGenerationMode(mode) }
+                            .semantics { this.selected = selected }
+                            .clickable(role = Role.RadioButton) {
+                                if (!selected) feedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelectGenerationMode(mode)
+                            }
                             .padding(vertical = 5.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -643,8 +678,8 @@ fun LyricsDrawer(
                     Spacer(modifier = Modifier.width(5.dp))
                     val ctaLabel = when (selectedGenerationMode) {
                         LyricGenerationMode.TRANSCRIBE_ORIGINAL -> "Generate Lyrics"
-                        LyricGenerationMode.TRANSLATE_TO_ENGLISH -> "Generate EN"
-                        LyricGenerationMode.BILINGUAL_ORIGINAL_AND_ENGLISH -> "Orig + EN"
+                        LyricGenerationMode.TRANSLATE_TO_ENGLISH -> "Generate English"
+                        LyricGenerationMode.BILINGUAL_ORIGINAL_AND_ENGLISH -> "Generate both"
                     }
                     Text(ctaLabel, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
@@ -678,12 +713,17 @@ fun LyricsDrawer(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "Model ready: $modelReadyName",
+                        text = when (selectedGenerationMode) {
+                            LyricGenerationMode.TRANSCRIBE_ORIGINAL -> "Choose the spoken language or let Auto detect it."
+                            LyricGenerationMode.TRANSLATE_TO_ENGLISH -> "Translate speech into English captions."
+                            LyricGenerationMode.BILINGUAL_ORIGINAL_AND_ENGLISH -> "Show the original with English underneath."
+                        },
                         color = LyricsTextMuted,
                         fontSize = 11.sp,
                     )
                 }
             } else {
+                val hasTranslations = remember(lyricCues) { lyricCues.any { !it.translatedText.isNullOrBlank() } }
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -724,6 +764,8 @@ fun LyricsDrawer(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                } else if (hasTranslations) {
+                                    Text("Add English with the pencil", color = LyricsTextMuted, fontSize = 11.sp)
                                 }
                             }
                             IconButton(

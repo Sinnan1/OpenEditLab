@@ -3,6 +3,7 @@ package com.yourorg.appname.feature.editor
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -210,6 +211,10 @@ fun FilmstripTimeline(
     val snappedBeatUs = activeSnapAnchor?.takeIf { it.kind == SnapAnchorKind.BEAT_MARKER }?.timestampUs
 
     val isInteractingWithItem = activeTrim != null || activeLayerDrag != null
+    // One pulse per gesture, independent of frame rate and the existing snap feedback.
+    LaunchedEffect(isInteractingWithItem) {
+        if (isInteractingWithItem) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
 
     val latestIsPlaying by rememberUpdatedState(isPlaying)
     val latestIsSnapEnabled by rememberUpdatedState(isSnapEnabled)
@@ -1185,6 +1190,41 @@ fun FilmstripTimeline(
             )
         }
 
+        // Overlay the ruler instead of resizing any track or displacing the playhead.
+        val trim = activeTrim
+        val drag = activeLayerDrag
+        val contextLabel = when {
+            trim != null -> {
+                val edge = if (trim.edge == TrimEdge.LEFT) "Start" else "End"
+                "$edge · ${formatClipSeconds(trim.previewEndUs - trim.previewStartUs)} long"
+            }
+            drag?.mode == LayerDragMode.MOVE -> {
+                val start = if (drag.kind == LayerKind.AUDIO) drag.previewTimelineStartUs else drag.previewTrimStartUs
+                "Move · ${formatClipSeconds(start)}"
+            }
+            drag != null -> "Trim · ${formatClipSeconds(drag.previewTrimEndUs - drag.previewTrimStartUs)} long"
+            selectedClipId != null -> "Video · Drag ends to trim"
+            selectedAudioClipId != null -> "Audio · Drag to move"
+            selectedImageOverlayId != null -> "Overlay · Drag to move"
+            selectedTextOverlayId != null -> "Text · Drag to move"
+            else -> null
+        }
+        if (contextLabel != null) {
+            Text(
+                text = contextLabel,
+                color = if (isInteractingWithItem) Color.Black else TimelineAccent,
+                fontSize = 10.sp,
+                lineHeight = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                modifier = Modifier.align(Alignment.TopStart).zIndex(11f)
+                    .widthIn(max = halfViewportDp - 3.dp)
+                    .padding(start = 6.dp, top = 3.dp)
+                    .background(if (isInteractingWithItem) TimelineAccent else TimelineBg, RoundedCornerShape(5.dp))
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
+            )
+        }
+
         // Compact Snap & Link rail toggle pills pinned neatly in top-right ruler header area
         Row(
             modifier = Modifier
@@ -1303,8 +1343,8 @@ private fun DraggableLayerPill(
                 .clip(pillShape)
                 .background(bgColor)
                 .border(
-                    width = if (isSelected) 1.5.dp else 1.dp,
-                    color = borderColor,
+                    width = if (isSelected) 2.dp else 1.dp,
+                    color = if (isSelected) TimelineAccent else borderColor,
                     shape = pillShape,
                 )
                 .clickable(onClick = onClick)
@@ -1517,7 +1557,7 @@ private fun FilmstripClipItem(
                 .clip(clipShape)
                 .background(TimelineTilePlaceholder)
                 .border(
-                    width = if (isSelected) 2.dp else 1.dp,
+                    width = if (isSelected) 2.5.dp else 1.dp,
                     color = if (isSelected) TimelineAccent else TimelineBorder,
                     shape = clipShape,
                 )
