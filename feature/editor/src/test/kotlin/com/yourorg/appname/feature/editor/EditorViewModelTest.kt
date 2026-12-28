@@ -1,0 +1,227 @@
+package com.yourorg.appname.feature.editor
+
+import com.yourorg.appname.core.engine.MediaMetadataReader
+import com.yourorg.appname.core.engine.ProjectRepository
+import com.yourorg.appname.core.engine.ProjectSummary
+import com.yourorg.appname.core.engine.VideoClipMetadata
+import com.yourorg.appname.core.model.AspectRatio
+import com.yourorg.appname.core.model.Project
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class EditorViewModelTest {
+
+    private val testDispatcher = StandardTestDispatcher()
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    private fun createSeededRepo(initialProject: Project): FakeProjectRepository =
+        FakeProjectRepository().apply { seed(initialProject) }
+
+    private fun emptyProject(id: String = "proj-1"): Project = Project(
+        id = id,
+        name = "Edit Test",
+        aspectRatio = AspectRatio.PORTRAIT_9_16,
+        createdAtEpochMs = 1_000L,
+        updatedAtEpochMs = 1_000L,
+    )
+
+    @Test
+    fun importVideosAppendsUpdatesDurationAndPersists() = runTest {
+        val repo = createSeededRepo(emptyProject())
+        val metadataReader = FakeMediaMetadataReader(
+            mapOf(
+                "file:///a.mp4" to VideoClipMetadata(2_000_000L, 1080, 1920, 0, true),
+                "file:///b.mp4" to VideoClipMetadata(3_000_000L, 1920, 1080, 90, false),
+            ),
+        )
+        var nextId = 1
+        val viewModel = EditorViewModel(
+            projectId = "proj-1",
+            projectRepository = repo,
+            metadataReader = metadataReader,
+            clockEpochMs = { 2_000L },
+            idGenerator = { "clip-${nextId++}" },
+        )
+        advanceUntilIdle()
+
+        viewModel.onImportVideoUris(listOf("file:///a.mp4", "file:///b.mp4"))
+        advanceTimeBy(EditorViewModel.AUTO_SAVE_DEBOUNCE_MS + 50L)
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertEquals(2, state.project?.videoClips?.size)
+        assertEquals(5_000_000L, state.project?.totalDurationUs)
+        assertTrue(state.canUndo)
+        assertFalse(state.canRedo)
+        assertEquals(5_000_000L, repo.loadProject("proj-1")?.totalDurationUs)
+        assertEquals(false, state.project?.videoClips?.get(1)?.hasAudio)
+    }
+
+    @Test
+    fun splitAtValidPositionCreatesTwoClipsAndEnablesUndo() = runTest {
+        val repo = createSeededRepo(emptyProject())
+        val metadataReader = FakeMediaMetadataReader(
+            mapOf("file:///a.mp4" to VideoClipMetadata(4_000_000L, 1080, 1920, 0, true)),
+        )
+        var nextId = 1
+        val viewModel = EditorViewModel(
+            projectId = "proj-1",
+            projectRepository = repo,
+            metadataReader = metadataReader,
+            clockEpochMs = { 3_000L },
+            idGenerator = { "clip-${nextId++}" },
+        )
+        advanceUntilIdle()
+
+        viewModel.onImportVideoUris(listOf("file:///a.mp4"))
+        advanceUntilIdle()
+
+        viewModel.onSplitAtPosition(1_500_000L)
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        val clips = state.project!!.videoClips
+        assertEquals(2, clips.size)
+        assertEquals(1_500_000L, clips[0].trimmedDurationUs)
+        assertEquals(2_500_000L, clips[1].trimmedDurationUs)
+        assertEquals(clips[1].id, state.selectedClipId)
+        assertTrue(state.canUndo)
+        assertEquals(2, repo.loadProject("proj-1")?.videoClips?.size)
+    }
+
+    @Test
+    fun deleteSelectedClipRemovesItAndClearsSelection() = runTest {
+        val repo = createSeededRepo(emptyProject())
+        val metadataReader = FakeMediaMetadataReader(
+            mapOf(
+                "file:///a.mp4" to VideoClipMetadata(2_000_000L, 1080, 1920, 0, true),
+                "file:///b.mp4" to VideoClipMetadata(3_000_000L, 1080, 1920, 0, true),
+            ),
+        )
+        var nextId = 1
+        val viewModel = EditorViewModel(
+            projectId = "proj-1",
+            projectRepository = repo,
+            metadataReader = metadataReader,
+            clockEpochMs = { 4_000L },
+            idGenerator = { "clip-${nextId++}" },
+        )
+        advanceUntilIdle()
+
+        viewModel.onImportVideoUris(listOf("file:///a.mp4", "file:///b.mp4"))
+        advanceUntilIdle()
+
+        viewModel.onSelectClip("clip-1")
+        viewModel.onDeleteSelectedClip()
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertNull(state.selectedClipId)
+        assertEquals(listOf("clip-2"), state.project?.videoClips?.map { it.id })
+        assertEquals(3_000_000L, repo.loadProject("proj-1")?.totalDurationUs)
+    }
+
+    @Test
+    fun undoAndRedoRestoreSnapshotsAndPersist() = runTest {
+        val repo = createSeededRepo(emptyProject())
+        val metadataReader = FakeMediaMetadataReader(
+            mapOf("file:///a.mp4" to VideoClipMetadata(3_000_000L, 1080, 1920, 0, true)),
+        )
+        var nextId = 1
+        val viewModel = EditorViewModel(
+            projectId = "proj-1",
+            projectRepository = repo,
+            metadataReader = metadataReader,
+            clockEpochMs = { 5_000L },
+            idGenerator = { "clip-${nextId++}" },
+        )
+        advanceUntilIdle()
+
+        viewModel.onImportVideoUris(listOf("file:///a.mp4"))
+        advanceUntilIdle()
+        val afterImport = viewModel.uiState.value.project!!
+
+        viewModel.onCycleAspectRatio()
+        advanceUntilIdle()
+        val afterRatio = viewModel.uiState.value.project!!
+        assertEquals(AspectRatio.LANDSCAPE_16_9, afterRatio.aspectRatio)
+
+        viewModel.onUndo()
+        advanceUntilIdle()
+        assertEquals(afterImport, viewModel.uiState.value.project)
+        assertEquals(afterImport, repo.loadProject("proj-1"))
+        assertTrue(viewModel.uiState.value.canRedo)
+
+        viewModel.onRedo()
+        advanceUntilIdle()
+        assertEquals(afterRatio, viewModel.uiState.value.project)
+        assertEquals(afterRatio, repo.loadProject("proj-1"))
+        assertFalse(viewModel.uiState.value.canRedo)
+    }
+
+    private class FakeMediaMetadataReader(
+        private val map: Map<String, VideoClipMetadata>,
+    ) : MediaMetadataReader {
+        override suspend fun readVideoMetadata(uriString: String): VideoClipMetadata? =
+            map[uriString]
+    }
+
+    private class FakeProjectRepository : ProjectRepository {
+        private val store = linkedMapOf<String, Project>()
+
+        fun seed(project: Project) {
+            store[project.id] = project
+        }
+
+        override suspend fun listProjects(): List<ProjectSummary> =
+            store.values.map {
+                ProjectSummary(
+                    id = it.id,
+                    name = it.name,
+                    aspectRatio = it.aspectRatio,
+                    updatedAtEpochMs = it.updatedAtEpochMs,
+                    totalDurationUs = it.totalDurationUs,
+                    clipCount = it.videoClips.size,
+                    coverClipUri = it.videoClips.firstOrNull()?.sourceUri,
+                )
+            }
+
+        override suspend fun createProject(name: String, aspectRatio: AspectRatio): Project =
+            error("Unused in EditorViewModelTest")
+
+        override suspend fun loadProject(projectId: String): Project? = store[projectId]
+
+        override suspend fun saveProject(project: Project) {
+            store[project.id] = project
+        }
+
+        override suspend fun renameProject(projectId: String, newName: String): Project? = null
+
+        override suspend fun deleteProject(projectId: String) {
+            store.remove(projectId)
+        }
+    }
+}

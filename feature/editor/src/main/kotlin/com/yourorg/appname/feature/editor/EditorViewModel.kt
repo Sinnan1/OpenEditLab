@@ -1,0 +1,332 @@
+package com.yourorg.appname.feature.editor
+
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.yourorg.appname.core.engine.MediaMetadataReader
+import com.yourorg.appname.core.engine.ProjectRepository
+import com.yourorg.appname.core.model.AspectRatio
+import com.yourorg.appname.core.model.Project
+import com.yourorg.appname.core.model.TimelineOperations
+import com.yourorg.appname.core.model.UndoRedoStack
+import com.yourorg.appname.core.model.VideoClip
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+class EditorViewModel(
+    private val projectId: String,
+    private val projectRepository: ProjectRepository,
+    private val metadataReader: MediaMetadataReader,
+    private val clockEpochMs: () -> Long = System::currentTimeMillis,
+    private val idGenerator: () -> String = { UUID.randomUUID().toString() },
+) : ViewModel() {
+
+    private val undoRedoStack = UndoRedoStack<Project>()
+    private var autoSaveJob: Job? = null
+    private var hasUnsavedChanges = false
+
+    private val _uiState = MutableStateFlow(EditorUiState(isLoading = true))
+    val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
+
+    init {
+        loadProject()
+    }
+
+    private fun loadProject() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            runCatching { projectRepository.loadProject(projectId) }
+                .onSuccess { loaded ->
+                    if (loaded == null) {
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                project = null,
+                                errorMessage = "Project not found",
+                            )
+                        }
+                    } else {
+                        undoRedoStack.push(loaded)
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                project = loaded,
+                                canUndo = undoRedoStack.canUndo,
+                                canRedo = undoRedoStack.canRedo,
+                            )
+                        }
+                    }
+                }
+                .onFailure { error ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = error.message ?: "Failed to load project",
+                        )
+                    }
+                }
+        }
+    }
+
+    fun onImportVideos(uris: List<Uri>) {
+        onImportVideoUris(uris.map { it.toString() })
+    }
+
+    fun onImportVideoUris(uriStrings: List<String>) {
+        if (uriStrings.isEmpty()) return
+        val currentProject = _uiState.value.project ?: return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isImporting = true) }
+            var updated = currentProject
+            var addedCount = 0
+            var failedCount = 0
+
+            for (uriString in uriStrings) {
+                val metadata = runCatching { metadataReader.readVideoMetadata(uriString) }.getOrNull()
+                if (metadata == null || metadata.durationUs <= 0L) {
+                    failedCount++
+                    continue
+                }
+                val clip = VideoClip(
+                    id = idGenerator(),
+                    sourceUri = uriString,
+                    sourceDurationUs = metadata.durationUs,
+                    trimStartUs = 0L,
+                    trimEndUs = metadata.durationUs,
+                    width = metadata.width,
+                    height = metadata.height,
+                    rotationDegrees = metadata.rotationDegrees,
+                    hasAudio = metadata.hasAudio,
+                )
+                updated = TimelineOperations.appendClip(updated, clip)
+                addedCount++
+            }
+
+            if (addedCount > 0) {
+                val timestamped = updated.copy(updatedAtEpochMs = clockEpochMs())
+                undoRedoStack.push(timestamped)
+                _uiState.update {
+                    it.copy(
+                        project = timestamped,
+                        isImporting = false,
+                        canUndo = undoRedoStack.canUndo,
+                        canRedo = undoRedoStack.canRedo,
+                        snackbarMessage = if (failedCount > 0) {
+                            "Added $addedCount clip(s); skipped $failedCount unreadable"
+                        } else {
+                            null
+                        },
+                    )
+                }
+                scheduleAutoSave()
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isImporting = false,
+                        snackbarMessage = "Could not read selected video(s)",
+                    )
+                }
+            }
+        }
+    }
+
+    fun setImporting(importing: Boolean) {
+        _uiState.update { it.copy(isImporting = importing) }
+    }
+
+    fun onSelectClip(clipId: String?) {
+        _uiState.update { it.copy(selectedClipId = clipId) }
+    }
+
+    fun onSelectClipAtPosition(positionUs: Long) {
+        val project = _uiState.value.project ?: return
+        if (project.videoClips.isEmpty()) {
+            _uiState.update { it.copy(snackbarMessage = "Tap + to add clips first") }
+            return
+        }
+        val match = findClipAtPosition(project, positionUs) ?: project.videoClips.lastOrNull()
+        _uiState.update { it.copy(selectedClipId = match?.id) }
+    }
+
+    fun onSplitAtPosition(positionUs: Long) {
+        val current = _uiState.value.project ?: return
+        val newClipId = idGenerator()
+        val split = TimelineOperations.splitClipAtTimelinePosition(current, positionUs, newClipId)
+        if (split == current) {
+            _uiState.update {
+                it.copy(snackbarMessage = "Move playhead away from clip edges to split")
+            }
+            return
+        }
+        applyEdit(split, selectedClipId = newClipId)
+    }
+
+    fun onDeleteSelectedClip() {
+        val current = _uiState.value.project ?: return
+        val targetId = _uiState.value.selectedClipId ?: return
+        val deleted = TimelineOperations.deleteClip(current, targetId)
+        if (deleted == current) return
+        applyEdit(deleted, selectedClipId = null)
+    }
+
+    fun onCycleAspectRatio() {
+        val current = _uiState.value.project ?: return
+        val nextRatio = when (current.aspectRatio) {
+            AspectRatio.PORTRAIT_9_16 -> AspectRatio.LANDSCAPE_16_9
+            AspectRatio.LANDSCAPE_16_9 -> AspectRatio.SQUARE_1_1
+            AspectRatio.SQUARE_1_1 -> AspectRatio.PORTRAIT_9_16
+        }
+        applyEdit(current.copy(aspectRatio = nextRatio), selectedClipId = _uiState.value.selectedClipId)
+    }
+
+    fun onUndo() {
+        val restored = undoRedoStack.undo() ?: return
+        val selectedStillExists = _uiState.value.selectedClipId?.let { id ->
+            restored.videoClips.any { it.id == id }
+        } == true
+        _uiState.update {
+            it.copy(
+                project = restored,
+                selectedClipId = if (selectedStillExists) it.selectedClipId else null,
+                canUndo = undoRedoStack.canUndo,
+                canRedo = undoRedoStack.canRedo,
+            )
+        }
+        scheduleAutoSave()
+    }
+
+    fun onRedo() {
+        val restored = undoRedoStack.redo() ?: return
+        val selectedStillExists = _uiState.value.selectedClipId?.let { id ->
+            restored.videoClips.any { it.id == id }
+        } == true
+        _uiState.update {
+            it.copy(
+                project = restored,
+                selectedClipId = if (selectedStillExists) it.selectedClipId else null,
+                canUndo = undoRedoStack.canUndo,
+                canRedo = undoRedoStack.canRedo,
+            )
+        }
+        scheduleAutoSave()
+    }
+
+    fun showSnackbar(message: String) {
+        _uiState.update { it.copy(snackbarMessage = message) }
+    }
+
+    fun clearSnackbar() {
+        _uiState.update { it.copy(snackbarMessage = null) }
+    }
+
+    fun clearError() {
+        _uiState.update { it.copy(errorMessage = null) }
+    }
+
+    fun flushSave() {
+        autoSaveJob?.cancel()
+        autoSaveJob = null
+        val snapshot = _uiState.value.project ?: return
+        if (!hasUnsavedChanges) return
+        hasUnsavedChanges = false
+        viewModelScope.launch {
+            runCatching { projectRepository.saveProject(snapshot) }
+                .onFailure { error ->
+                    hasUnsavedChanges = true
+                    _uiState.update {
+                        it.copy(errorMessage = error.message ?: "Failed to save project")
+                    }
+                }
+        }
+    }
+
+    override fun onCleared() {
+        autoSaveJob?.cancel()
+        val snapshot = _uiState.value.project
+        if (hasUnsavedChanges && snapshot != null) {
+            hasUnsavedChanges = false
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                runCatching { projectRepository.saveProject(snapshot) }
+            }
+        }
+        super.onCleared()
+    }
+
+    private fun applyEdit(
+        updatedProject: Project,
+        selectedClipId: String?,
+    ) {
+        val timestamped = updatedProject.copy(updatedAtEpochMs = clockEpochMs())
+        undoRedoStack.push(timestamped)
+        _uiState.update {
+            it.copy(
+                project = timestamped,
+                selectedClipId = selectedClipId,
+                canUndo = undoRedoStack.canUndo,
+                canRedo = undoRedoStack.canRedo,
+            )
+        }
+        scheduleAutoSave()
+    }
+
+    private fun scheduleAutoSave() {
+        hasUnsavedChanges = true
+        autoSaveJob?.cancel()
+        autoSaveJob = viewModelScope.launch {
+            delay(AUTO_SAVE_DEBOUNCE_MS)
+            val snapshot = _uiState.value.project ?: return@launch
+            if (!hasUnsavedChanges) return@launch
+            hasUnsavedChanges = false
+            runCatching { projectRepository.saveProject(snapshot) }
+                .onFailure { error ->
+                    hasUnsavedChanges = true
+                    _uiState.update {
+                        it.copy(errorMessage = error.message ?: "Failed to save project")
+                    }
+                }
+        }
+    }
+
+    private fun findClipAtPosition(project: Project, positionUs: Long): VideoClip? {
+        var cursorUs = 0L
+        for (clip in project.videoClips) {
+            val endUs = cursorUs + clip.trimmedDurationUs
+            if (positionUs in cursorUs until endUs) return clip
+            cursorUs = endUs
+        }
+        return null
+    }
+
+    companion object {
+        const val AUTO_SAVE_DEBOUNCE_MS = 400L
+
+        fun factory(
+            projectId: String,
+            projectRepository: ProjectRepository,
+            metadataReader: MediaMetadataReader,
+        ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                require(modelClass.isAssignableFrom(EditorViewModel::class.java)) {
+                    "Unknown ViewModel class: ${modelClass.name}"
+                }
+                return EditorViewModel(
+                    projectId = projectId,
+                    projectRepository = projectRepository,
+                    metadataReader = metadataReader,
+                ) as T
+            }
+        }
+    }
+}
