@@ -4,7 +4,6 @@
 #include <atomic>
 #include <cstring>
 #include <string>
-#include <vector>
 
 #include "whisper.h"
 
@@ -15,31 +14,6 @@
 namespace {
 
 std::atomic<bool> g_cancel_requested{false};
-
-struct CallbackContext {
-    JNIEnv * env = nullptr;
-    jobject callback_obj = nullptr;
-    jmethodID on_progress_method = nullptr;
-};
-
-void whisper_progress_trampoline(
-        struct whisper_context * /*ctx*/,
-        struct whisper_state * /*state*/,
-        int progress,
-        void * user_data) {
-    auto * cb = static_cast<CallbackContext *>(user_data);
-    if (cb == nullptr || cb->env == nullptr || cb->callback_obj == nullptr || cb->on_progress_method == nullptr) {
-        return;
-    }
-    cb->env->CallVoidMethod(cb->callback_obj, cb->on_progress_method, static_cast<jint>(progress));
-    if (cb->env->ExceptionCheck()) {
-        cb->env->ExceptionClear();
-    }
-}
-
-bool whisper_abort_trampoline(void * /*user_data*/) {
-    return g_cancel_requested.load(std::memory_order_relaxed);
-}
 
 // Safely constructs a Java String from arbitrary UTF-8 bytes (avoids CheckJNI aborts
 // on partial multi-byte BPE tokens emitted by multilingual models like Urdu/Hindi/Arabic).
@@ -65,6 +39,122 @@ jstring safe_new_jstring(JNIEnv * env, const char * text) {
     return result != nullptr ? result : env->NewStringUTF("");
 }
 
+struct SegmentMarshalCache {
+    jclass segment_cls = nullptr;
+    jmethodID segment_ctor = nullptr;
+    jclass token_cls = nullptr;
+    jmethodID token_ctor = nullptr;
+    jclass list_cls = nullptr;
+    jmethodID list_ctor = nullptr;
+    jmethodID list_add = nullptr;
+    whisper_token eot_token = 0;
+};
+
+jobject build_segment_object(
+        JNIEnv * env,
+        struct whisper_context * ctx,
+        int segment_index,
+        const SegmentMarshalCache & cache) {
+    const int64_t t0_us = whisper_full_get_segment_t0(ctx, segment_index) * 10000LL;
+    const int64_t t1_us = whisper_full_get_segment_t1(ctx, segment_index) * 10000LL;
+    const char * seg_text = whisper_full_get_segment_text(ctx, segment_index);
+    const int n_tokens = whisper_full_n_tokens(ctx, segment_index);
+
+    jobject token_list = env->NewObject(cache.list_cls, cache.list_ctor, n_tokens);
+    for (int j = 0; j < n_tokens; ++j) {
+        const whisper_token_data tdata = whisper_full_get_token_data(ctx, segment_index, j);
+        if (tdata.id >= cache.eot_token) {
+            continue;
+        }
+        const char * tok_text = whisper_full_get_token_text(ctx, segment_index, j);
+        const int64_t tok_t0_us = tdata.t0 * 10000LL;
+        const int64_t tok_t1_us = tdata.t1 * 10000LL;
+        const int64_t tok_dtw_us = (tdata.t_dtw >= 0) ? (tdata.t_dtw * 10000LL) : -1LL;
+
+        jstring jtok_text = safe_new_jstring(env, tok_text);
+        jobject token_obj = env->NewObject(
+                cache.token_cls,
+                cache.token_ctor,
+                jtok_text,
+                tok_t0_us,
+                tok_t1_us,
+                tok_dtw_us,
+                JNI_FALSE);
+        env->CallBooleanMethod(token_list, cache.list_add, token_obj);
+        env->DeleteLocalRef(token_obj);
+        env->DeleteLocalRef(jtok_text);
+    }
+
+    jstring jseg_text = safe_new_jstring(env, seg_text);
+    jobject seg_obj = env->NewObject(
+            cache.segment_cls,
+            cache.segment_ctor,
+            t0_us,
+            t1_us,
+            jseg_text,
+            token_list);
+    env->DeleteLocalRef(jseg_text);
+    env->DeleteLocalRef(token_list);
+    return seg_obj;
+}
+
+struct CallbackContext {
+    JNIEnv * env = nullptr;
+    jobject callback_obj = nullptr;
+    jmethodID on_progress_method = nullptr;
+    jmethodID on_segment_method = nullptr;
+    SegmentMarshalCache marshal;
+    // Tracked explicitly because upstream passes a loop index as n_new when DTW is active.
+    int last_reported_count = 0;
+};
+
+void whisper_progress_trampoline(
+        struct whisper_context * /*ctx*/,
+        struct whisper_state * /*state*/,
+        int progress,
+        void * user_data) {
+    auto * cb = static_cast<CallbackContext *>(user_data);
+    if (cb == nullptr || cb->env == nullptr || cb->callback_obj == nullptr || cb->on_progress_method == nullptr) {
+        return;
+    }
+    cb->env->CallVoidMethod(cb->callback_obj, cb->on_progress_method, static_cast<jint>(progress));
+    if (cb->env->ExceptionCheck()) {
+        cb->env->ExceptionClear();
+    }
+}
+
+void whisper_new_segment_trampoline(
+        struct whisper_context * ctx,
+        struct whisper_state * /*state*/,
+        int /*n_new_unreliable*/,
+        void * user_data) {
+    auto * cb = static_cast<CallbackContext *>(user_data);
+    if (cb == nullptr || cb->env == nullptr || cb->callback_obj == nullptr || cb->on_segment_method == nullptr) {
+        return;
+    }
+    if (g_cancel_requested.load(std::memory_order_relaxed)) {
+        return;
+    }
+    const int total = whisper_full_n_segments(ctx);
+    if (total <= cb->last_reported_count) {
+        return;
+    }
+    for (int i = cb->last_reported_count; i < total; ++i) {
+        jobject seg_obj = build_segment_object(cb->env, ctx, i, cb->marshal);
+        cb->env->CallVoidMethod(cb->callback_obj, cb->on_segment_method, seg_obj);
+        cb->env->DeleteLocalRef(seg_obj);
+        if (cb->env->ExceptionCheck()) {
+            cb->env->ExceptionClear();
+            break;
+        }
+    }
+    cb->last_reported_count = total;
+}
+
+bool whisper_abort_trampoline(void * /*user_data*/) {
+    return g_cancel_requested.load(std::memory_order_relaxed);
+}
+
 } // namespace
 
 extern "C" {
@@ -74,6 +164,7 @@ Java_com_yourorg_appname_core_lyrics_WhisperNative_initContext(
         JNIEnv * env,
         jobject /*thiz*/,
         jstring model_path,
+        jboolean use_flash_attn,
         jboolean enable_dtw_small) {
     if (model_path == nullptr) {
         return 0L;
@@ -85,12 +176,23 @@ Java_com_yourorg_appname_core_lyrics_WhisperNative_initContext(
 
     struct whisper_context_params cparams = whisper_context_default_params();
     cparams.use_gpu = false;
-    cparams.dtw_token_timestamps = (enable_dtw_small == JNI_TRUE);
+
+    // In whisper.cpp, flash_attn = true silently disables dtw_token_timestamps,
+    // so keep them strictly mutually exclusive.
     if (enable_dtw_small == JNI_TRUE) {
+        cparams.flash_attn = false;
+        cparams.dtw_token_timestamps = true;
         cparams.dtw_aheads_preset = WHISPER_AHEADS_SMALL;
+    } else {
+        cparams.flash_attn = (use_flash_attn == JNI_TRUE);
+        cparams.dtw_token_timestamps = false;
     }
 
-    LOGI("Initializing whisper.cpp context from: %s (dtw_small=%d)", path_cstr, enable_dtw_small ? 1 : 0);
+    LOGI("Initializing whisper.cpp context: %s (flash_attn=%d, dtw_small=%d)",
+         path_cstr,
+         cparams.flash_attn ? 1 : 0,
+         cparams.dtw_token_timestamps ? 1 : 0);
+
     struct whisper_context * ctx = whisper_init_from_file_with_params(path_cstr, cparams);
     env->ReleaseStringUTFChars(model_path, path_cstr);
 
@@ -129,8 +231,8 @@ Java_com_yourorg_appname_core_lyrics_WhisperNative_transcribe(
         return env->NewObjectArray(0, segment_cls, nullptr);
     }
 
-    const char * lang_cstr = nullptr;
     std::string lang_copy;
+    const char * lang_cstr = "auto";
     if (language_str != nullptr) {
         const char * raw_lang = env->GetStringUTFChars(language_str, nullptr);
         if (raw_lang != nullptr) {
@@ -142,6 +244,18 @@ Java_com_yourorg_appname_core_lyrics_WhisperNative_transcribe(
         }
     }
 
+    SegmentMarshalCache marshal;
+    marshal.segment_cls = segment_cls;
+    marshal.segment_ctor = env->GetMethodID(
+            segment_cls, "<init>", "(JJLjava/lang/String;Ljava/util/List;)V");
+    marshal.token_cls = env->FindClass("com/yourorg/appname/core/lyrics/RawWhisperToken");
+    marshal.token_ctor = env->GetMethodID(
+            marshal.token_cls, "<init>", "(Ljava/lang/String;JJJZ)V");
+    marshal.list_cls = env->FindClass("java/util/ArrayList");
+    marshal.list_ctor = env->GetMethodID(marshal.list_cls, "<init>", "(I)V");
+    marshal.list_add = env->GetMethodID(marshal.list_cls, "add", "(Ljava/lang/Object;)Z");
+    marshal.eot_token = whisper_token_eot(ctx);
+
     struct whisper_full_params wparams = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     wparams.print_progress = false;
     wparams.print_realtime = false;
@@ -152,17 +266,31 @@ Java_com_yourorg_appname_core_lyrics_WhisperNative_transcribe(
     wparams.no_timestamps = false;
     wparams.token_timestamps = true;
     wparams.n_threads = num_threads > 0 ? num_threads : 2;
-    wparams.language = (lang_cstr != nullptr) ? lang_cstr : "auto";
+    wparams.language = lang_cstr;
 
     CallbackContext cb_ctx;
     cb_ctx.env = env;
     cb_ctx.callback_obj = progress_callback;
+    cb_ctx.marshal = marshal;
+    cb_ctx.last_reported_count = 0;
+
     if (progress_callback != nullptr) {
         jclass cb_cls = env->GetObjectClass(progress_callback);
         cb_ctx.on_progress_method = env->GetMethodID(cb_cls, "onProgress", "(I)V");
+        cb_ctx.on_segment_method = env->GetMethodID(
+                cb_cls,
+                "onSegment",
+                "(Lcom/yourorg/appname/core/lyrics/RawWhisperSegment;)V");
         env->DeleteLocalRef(cb_cls);
-        wparams.progress_callback = whisper_progress_trampoline;
-        wparams.progress_callback_user_data = &cb_ctx;
+
+        if (cb_ctx.on_progress_method != nullptr) {
+            wparams.progress_callback = whisper_progress_trampoline;
+            wparams.progress_callback_user_data = &cb_ctx;
+        }
+        if (cb_ctx.on_segment_method != nullptr) {
+            wparams.new_segment_callback = whisper_new_segment_trampoline;
+            wparams.new_segment_callback_user_data = &cb_ctx;
+        }
     }
     wparams.abort_callback = whisper_abort_trampoline;
     wparams.abort_callback_user_data = nullptr;
@@ -177,59 +305,21 @@ Java_com_yourorg_appname_core_lyrics_WhisperNative_transcribe(
 
     if (rc != 0 || g_cancel_requested.load(std::memory_order_relaxed)) {
         LOGI("whisper_full stopped (rc=%d, cancelled=%d)", rc, g_cancel_requested.load() ? 1 : 0);
+        env->DeleteLocalRef(marshal.list_cls);
+        env->DeleteLocalRef(marshal.token_cls);
         return env->NewObjectArray(0, segment_cls, nullptr);
     }
 
     const int n_segments = whisper_full_n_segments(ctx);
-    const whisper_token eot_token = whisper_token_eot(ctx);
-
-    jmethodID segment_ctor = env->GetMethodID(
-            segment_cls, "<init>", "(JJLjava/lang/String;Ljava/util/List;)V");
-    jclass token_cls = env->FindClass("com/yourorg/appname/core/lyrics/RawWhisperToken");
-    jmethodID token_ctor = env->GetMethodID(
-            token_cls, "<init>", "(Ljava/lang/String;JJJZ)V");
-    jclass list_cls = env->FindClass("java/util/ArrayList");
-    jmethodID list_ctor = env->GetMethodID(list_cls, "<init>", "(I)V");
-    jmethodID list_add = env->GetMethodID(list_cls, "add", "(Ljava/lang/Object;)Z");
-
     jobjectArray result_array = env->NewObjectArray(n_segments, segment_cls, nullptr);
-
     for (int i = 0; i < n_segments; ++i) {
-        const int64_t t0_us = whisper_full_get_segment_t0(ctx, i) * 10000LL;
-        const int64_t t1_us = whisper_full_get_segment_t1(ctx, i) * 10000LL;
-        const char * seg_text = whisper_full_get_segment_text(ctx, i);
-        const int n_tokens = whisper_full_n_tokens(ctx, i);
-
-        jobject token_list = env->NewObject(list_cls, list_ctor, n_tokens);
-        for (int j = 0; j < n_tokens; ++j) {
-            const whisper_token_data tdata = whisper_full_get_token_data(ctx, i, j);
-            const bool is_special = tdata.id >= eot_token;
-            if (is_special) {
-                continue;
-            }
-            const char * tok_text = whisper_full_get_token_text(ctx, i, j);
-            const int64_t tok_t0_us = tdata.t0 * 10000LL;
-            const int64_t tok_t1_us = tdata.t1 * 10000LL;
-            const int64_t tok_dtw_us = (tdata.t_dtw >= 0) ? (tdata.t_dtw * 10000LL) : -1LL;
-
-            jstring jtok_text = safe_new_jstring(env, tok_text);
-            jobject token_obj = env->NewObject(
-                    token_cls, token_ctor, jtok_text, tok_t0_us, tok_t1_us, tok_dtw_us, JNI_FALSE);
-            env->CallBooleanMethod(token_list, list_add, token_obj);
-            env->DeleteLocalRef(token_obj);
-            env->DeleteLocalRef(jtok_text);
-        }
-
-        jstring jseg_text = safe_new_jstring(env, seg_text);
-        jobject seg_obj = env->NewObject(segment_cls, segment_ctor, t0_us, t1_us, jseg_text, token_list);
+        jobject seg_obj = build_segment_object(env, ctx, i, marshal);
         env->SetObjectArrayElement(result_array, i, seg_obj);
         env->DeleteLocalRef(seg_obj);
-        env->DeleteLocalRef(jseg_text);
-        env->DeleteLocalRef(token_list);
     }
 
-    env->DeleteLocalRef(list_cls);
-    env->DeleteLocalRef(token_cls);
+    env->DeleteLocalRef(marshal.list_cls);
+    env->DeleteLocalRef(marshal.token_cls);
     env->DeleteLocalRef(segment_cls);
     return result_array;
 }

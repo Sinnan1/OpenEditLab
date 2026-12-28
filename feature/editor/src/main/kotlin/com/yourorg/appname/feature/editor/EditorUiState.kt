@@ -1,6 +1,7 @@
 package com.yourorg.appname.feature.editor
 
 import com.yourorg.appname.core.engine.ExportPreset
+import com.yourorg.appname.core.model.LyricCue
 import com.yourorg.appname.core.model.Project
 
 /** Lifecycle state for local Whisper model setup and offline transcription. */
@@ -24,6 +25,8 @@ data class EditorUiState(
     val lyricGenerationState: LyricGenerationState = LyricGenerationState.Idle,
     val modelReadyName: String? = null,
     val selectedLanguageCode: String = "auto",
+    val useDtwTiming: Boolean = false,
+    val streamingLyricCues: List<LyricCue> = emptyList(),
     val errorMessage: String? = null,
     val snackbarMessage: String? = null,
 )

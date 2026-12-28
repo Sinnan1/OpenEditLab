@@ -411,8 +411,13 @@ fun EditorShellScreen(
                 onExportClick = ::openExportAndStart,
             )
 
-            val activeLyricCue = remember(project?.lyricCues, displayedPositionUs) {
-                project?.lyricCues?.firstOrNull { cue ->
+            val visibleLyricCues = if (uiState.streamingLyricCues.isNotEmpty()) {
+                uiState.streamingLyricCues
+            } else {
+                project?.lyricCues.orEmpty()
+            }
+            val activeLyricCue = remember(visibleLyricCues, displayedPositionUs) {
+                visibleLyricCues.firstOrNull { cue ->
                     displayedPositionUs in cue.startUs..cue.endUs
                 }
             }
@@ -495,9 +500,12 @@ fun EditorShellScreen(
                     LyricsDrawer(
                         modelReadyName = uiState.modelReadyName,
                         selectedLanguageCode = uiState.selectedLanguageCode,
+                        useDtwTiming = uiState.useDtwTiming,
                         generationState = uiState.lyricGenerationState,
                         lyricCues = project?.lyricCues.orEmpty(),
+                        streamingCues = uiState.streamingLyricCues,
                         onSelectLanguage = viewModel::onSelectLanguage,
+                        onToggleUseDtw = viewModel::onToggleUseDtwTiming,
                         onDownloadModel = viewModel::onDownloadSmallModel,
                         onImportLocalModel = {
                             pickModelLauncher.launch(arrayOf("application/octet-stream", "*/*"))

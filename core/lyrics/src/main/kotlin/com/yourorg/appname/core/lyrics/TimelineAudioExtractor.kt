@@ -11,14 +11,13 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.coroutines.coroutineContext
 
 /**
- * Decodes edited timeline video clip audio into a single contiguous 16kHz mono float array
- * aligned to the project's timeline duration.
+ * Decodes edited timeline video clip audio directly into streamed 16kHz mono float
+ * chunks (no giant intermediate raw-PCM byte buffer in memory).
  */
 class TimelineAudioExtractor(
     private val context: Context,
@@ -38,7 +37,7 @@ class TimelineAudioExtractor(
             coroutineContext.ensureActive()
             val expectedSamples = AudioResampler.expectedSamplesForDurationUs(clip.trimmedDurationUs)
             val chunk = if (clip.hasAudio && expectedSamples > 0) {
-                val decoded = runCatching { decodeClipAudio(clip) }.getOrNull()
+                val decoded = runCatching { decodeClipAudioStreaming(clip, expectedSamples) }.getOrNull()
                 fitToLength(decoded ?: FloatArray(0), expectedSamples)
             } else {
                 FloatArray(expectedSamples)
@@ -57,7 +56,10 @@ class TimelineAudioExtractor(
         merged
     }
 
-    private suspend fun decodeClipAudio(clip: VideoClip): FloatArray {
+    private suspend fun decodeClipAudioStreaming(
+        clip: VideoClip,
+        expectedSamples: Int,
+    ): FloatArray {
         val uri = Uri.parse(clip.sourceUri)
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
@@ -81,11 +83,13 @@ class TimelineAudioExtractor(
             codec.start()
 
             val bufferInfo = MediaCodec.BufferInfo()
-            val pcmBytes = ByteArrayOutputStream()
+            val outputSamples = FloatArray(expectedSamples)
+            var writeOffset = 0
+            var reusablePcm = ShortArray(0)
             var inputDone = false
             var outputDone = false
 
-            while (!outputDone) {
+            while (!outputDone && writeOffset < expectedSamples) {
                 coroutineContext.ensureActive()
 
                 if (!inputDone) {
@@ -124,12 +128,45 @@ class TimelineAudioExtractor(
 
                     outputIndex >= 0 -> {
                         val outputBuffer = codec.getOutputBuffer(outputIndex)
-                        if (outputBuffer != null && bufferInfo.size > 0 && bufferInfo.presentationTimeUs >= trimStartUs) {
+                        if (
+                            outputBuffer != null &&
+                            bufferInfo.size > 0 &&
+                            bufferInfo.presentationTimeUs >= trimStartUs
+                        ) {
                             outputBuffer.position(bufferInfo.offset)
                             outputBuffer.limit(bufferInfo.offset + bufferInfo.size)
-                            val chunk = ByteArray(bufferInfo.size)
-                            outputBuffer.get(chunk)
-                            pcmBytes.write(chunk)
+                            val shortCount = bufferInfo.size / 2
+                            if (shortCount > 0) {
+                                if (reusablePcm.size < shortCount) {
+                                    reusablePcm = ShortArray(shortCount)
+                                }
+                                outputBuffer
+                                    .slice()
+                                    .order(ByteOrder.LITTLE_ENDIAN)
+                                    .asShortBuffer()
+                                    .get(reusablePcm, 0, shortCount)
+
+                                val chunkPcm = if (shortCount == reusablePcm.size) {
+                                    reusablePcm
+                                } else {
+                                    reusablePcm.copyOfRange(0, shortCount)
+                                }
+                                val resampled = AudioResampler.mixToMonoAndResample16k(
+                                    pcm16 = chunkPcm,
+                                    sampleRate = sampleRate,
+                                    channelCount = channelCount,
+                                )
+                                val copyCount = minOf(resampled.size, expectedSamples - writeOffset)
+                                if (copyCount > 0) {
+                                    resampled.copyInto(
+                                        destination = outputSamples,
+                                        destinationOffset = writeOffset,
+                                        startIndex = 0,
+                                        endIndex = copyCount,
+                                    )
+                                    writeOffset += copyCount
+                                }
+                            }
                         }
                         codec.releaseOutputBuffer(outputIndex, false)
                         if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
@@ -139,17 +176,7 @@ class TimelineAudioExtractor(
                 }
             }
 
-            val rawBytes = pcmBytes.toByteArray()
-            val shortCount = rawBytes.size / 2
-            if (shortCount <= 0) return FloatArray(0)
-            val pcm16 = ShortArray(shortCount)
-            ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(pcm16)
-
-            AudioResampler.mixToMonoAndResample16k(
-                pcm16 = pcm16,
-                sampleRate = sampleRate,
-                channelCount = channelCount,
-            )
+            outputSamples
         } finally {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }

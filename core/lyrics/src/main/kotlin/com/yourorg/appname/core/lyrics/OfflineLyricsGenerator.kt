@@ -10,7 +10,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.coroutines.coroutineContext
-import kotlin.math.min
 
 /** Progress callback emitted during offline auto-lyrics generation. */
 sealed interface LyricsGenerationProgress {
@@ -20,7 +19,8 @@ sealed interface LyricsGenerationProgress {
 
 /**
  * Orchestrates offline timeline audio extraction (0..20%), `whisper.cpp` inference
- * (20..100%), and word-level lyric grouping with guaranteed native memory cleanup.
+ * (20..100%), live segment streaming, and word-level lyric grouping with guaranteed
+ * native memory cleanup.
  */
 class OfflineLyricsGenerator(
     private val context: Context,
@@ -28,11 +28,17 @@ class OfflineLyricsGenerator(
     private val audioExtractor: TimelineAudioExtractor = TimelineAudioExtractor(context),
     private val inferenceDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
+    val activeNativeVariant: String
+        get() = WhisperNative.loadedVariant
+
     suspend fun generateLyrics(
         project: Project,
         languageCode: String = "auto",
+        useDtw: Boolean = false,
+        numThreadsOverride: Int? = null,
         modelFileOverride: File? = null,
         onProgress: (LyricsGenerationProgress) -> Unit = {},
+        onPartialCues: (List<LyricCue>) -> Unit = {},
     ): List<LyricCue> = withContext(inferenceDispatcher) {
         if (project.videoClips.isEmpty()) {
             error("Add at least one video clip before generating lyrics")
@@ -41,7 +47,7 @@ class OfflineLyricsGenerator(
         val modelFile = modelFileOverride ?: modelManager.getReadyModelFile()
             ?: error("Whisper model is not installed yet")
 
-        // Stage 1: Extract edited timeline audio (16kHz mono float PCM)
+        // Stage 1: Stream edited timeline audio directly to 16kHz mono float PCM
         onProgress(LyricsGenerationProgress.ExtractingAudio(0f))
         val samples = audioExtractor.extractTimelineAudio(project) { audioFraction ->
             onProgress(LyricsGenerationProgress.ExtractingAudio(audioFraction.coerceIn(0f, 1f)))
@@ -55,29 +61,40 @@ class OfflineLyricsGenerator(
         // Stage 2: Load Whisper model and transcribe on background thread
         onProgress(LyricsGenerationProgress.Transcribing(0f))
         val isSmallModel = modelFile.name.contains("small", ignoreCase = true)
-        val numThreads = min(4, Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(2)
+        val enableDtwSmall = useDtw && isSmallModel
+        val useFlashAttn = !enableDtwSmall
+        val numThreads = numThreadsOverride ?: CpuTopology.recommendedThreadCount()
 
         WhisperNative.resetCancel()
         val contextPtr = WhisperNative.initContext(
             modelPath = modelFile.absolutePath,
-            enableDtwSmall = isSmallModel,
+            useFlashAttn = useFlashAttn,
+            enableDtwSmall = enableDtwSmall,
         )
         if (contextPtr == 0L) {
             error("Failed to initialize Whisper model (${modelFile.name})")
         }
 
+        val streamedSegments = mutableListOf<RawWhisperSegment>()
         try {
             val rawSegments = WhisperNative.transcribe(
                 contextPtr = contextPtr,
                 samples = samples,
                 language = languageCode,
                 numThreads = numThreads,
-                callback = WhisperProgressCallback { percent ->
-                    onProgress(
-                        LyricsGenerationProgress.Transcribing(
-                            (percent.coerceIn(0, 100) / 100f),
-                        ),
-                    )
+                callback = object : WhisperCallback {
+                    override fun onProgress(progressPercent: Int) {
+                        onProgress(
+                            LyricsGenerationProgress.Transcribing(
+                                (progressPercent.coerceIn(0, 100) / 100f),
+                            ),
+                        )
+                    }
+
+                    override fun onSegment(segment: RawWhisperSegment) {
+                        streamedSegments += segment
+                        onPartialCues(WhisperWordGrouper.groupSegments(streamedSegments.toList()))
+                    }
                 },
             )
             coroutineContext.ensureActive()

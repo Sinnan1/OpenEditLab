@@ -82,9 +82,12 @@ private val LANGUAGE_OPTIONS = listOf(
 fun LyricsDrawer(
     modelReadyName: String?,
     selectedLanguageCode: String,
+    useDtwTiming: Boolean,
     generationState: LyricGenerationState,
     lyricCues: List<LyricCue>,
+    streamingCues: List<LyricCue>,
     onSelectLanguage: (String) -> Unit,
+    onToggleUseDtw: () -> Unit,
     onDownloadModel: () -> Unit,
     onImportLocalModel: () -> Unit,
     onGenerateLyrics: () -> Unit,
@@ -155,7 +158,9 @@ fun LyricsDrawer(
                 is LyricGenerationState.Transcribing ->
                     "Transcribing offline..." to (0.2f + generationState.progress * 0.8f)
 
-                else -> "" to 0f
+                LyricGenerationState.Idle,
+                is LyricGenerationState.Error,
+                -> "" to 0f
             }
 
             Column(
@@ -185,6 +190,15 @@ fun LyricsDrawer(
                         .fillMaxWidth()
                         .height(6.dp),
                 )
+                if (streamingCues.isNotEmpty()) {
+                    Text(
+                        text = streamingCues.last().text,
+                        color = LyricsTextMuted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 OutlinedButton(
                     onClick = onCancel,
                     modifier = Modifier.fillMaxWidth(),
@@ -282,6 +296,23 @@ fun LyricsDrawer(
                         ),
                     )
                 }
+                FilterChip(
+                    selected = useDtwTiming,
+                    onClick = onToggleUseDtw,
+                    label = { Text("DTW", fontSize = 11.sp) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = LyricsSurface,
+                        labelColor = LyricsTextMuted,
+                        selectedContainerColor = LyricsAccent.copy(alpha = 0.18f),
+                        selectedLabelColor = LyricsAccent,
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = useDtwTiming,
+                        borderColor = LyricsBorder,
+                        selectedBorderColor = LyricsAccent,
+                    ),
+                )
             }
 
             // Generate CTA

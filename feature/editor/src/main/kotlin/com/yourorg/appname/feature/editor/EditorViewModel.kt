@@ -293,6 +293,10 @@ class EditorViewModel(
         _uiState.update { it.copy(selectedLanguageCode = code) }
     }
 
+    fun onToggleUseDtwTiming() {
+        _uiState.update { it.copy(useDtwTiming = !it.useDtwTiming) }
+    }
+
     fun onDownloadSmallModel() {
         val generator = lyricsGenerator ?: run {
             _uiState.update {
@@ -376,29 +380,39 @@ class EditorViewModel(
         }
 
         val languageCode = _uiState.value.selectedLanguageCode
+        val useDtw = _uiState.value.useDtwTiming
         lyricsJob?.cancel()
         lyricsJob = viewModelScope.launch {
             _uiState.update {
-                it.copy(lyricGenerationState = LyricGenerationState.ExtractingAudio(0f))
+                it.copy(
+                    lyricGenerationState = LyricGenerationState.ExtractingAudio(0f),
+                    streamingLyricCues = emptyList(),
+                )
             }
             try {
                 val cues = generator.generateLyrics(
                     project = currentProject,
                     languageCode = languageCode,
-                ) { progress ->
-                    val mapped = when (progress) {
-                        is LyricsGenerationProgress.ExtractingAudio ->
-                            LyricGenerationState.ExtractingAudio(progress.progress)
+                    useDtw = useDtw,
+                    onProgress = { progress ->
+                        val mapped = when (progress) {
+                            is LyricsGenerationProgress.ExtractingAudio ->
+                                LyricGenerationState.ExtractingAudio(progress.progress)
 
-                        is LyricsGenerationProgress.Transcribing ->
-                            LyricGenerationState.Transcribing(progress.progress)
-                    }
-                    _uiState.update { it.copy(lyricGenerationState = mapped) }
-                }
+                            is LyricsGenerationProgress.Transcribing ->
+                                LyricGenerationState.Transcribing(progress.progress)
+                        }
+                        _uiState.update { it.copy(lyricGenerationState = mapped) }
+                    },
+                    onPartialCues = { partial ->
+                        _uiState.update { it.copy(streamingLyricCues = partial) }
+                    },
+                )
                 onSetLyricCues(cues)
                 _uiState.update {
                     it.copy(
                         lyricGenerationState = LyricGenerationState.Idle,
+                        streamingLyricCues = emptyList(),
                         snackbarMessage = if (cues.isEmpty()) {
                             "No speech detected"
                         } else {
@@ -407,13 +421,19 @@ class EditorViewModel(
                     )
                 }
             } catch (_: CancellationException) {
-                _uiState.update { it.copy(lyricGenerationState = LyricGenerationState.Idle) }
+                _uiState.update {
+                    it.copy(
+                        lyricGenerationState = LyricGenerationState.Idle,
+                        streamingLyricCues = emptyList(),
+                    )
+                }
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
                         lyricGenerationState = LyricGenerationState.Error(
                             e.localizedMessage ?: "Auto-lyrics failed",
                         ),
+                        streamingLyricCues = emptyList(),
                     )
                 }
             }
@@ -424,7 +444,12 @@ class EditorViewModel(
         lyricsGenerator?.cancelActiveInference()
         lyricsJob?.cancel()
         lyricsJob = null
-        _uiState.update { it.copy(lyricGenerationState = LyricGenerationState.Idle) }
+        _uiState.update {
+            it.copy(
+                lyricGenerationState = LyricGenerationState.Idle,
+                streamingLyricCues = emptyList(),
+            )
+        }
     }
 
     fun onSetLyricCues(cues: List<LyricCue>) {
