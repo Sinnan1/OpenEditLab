@@ -340,4 +340,67 @@ class TimelineOperationsTest {
         project = TimelineOperations.deleteImageOverlay(project, "o2")
         assertEquals(listOf("o1"), project.imageOverlays.map { it.id })
     }
+
+    @Test
+    fun textOverlayAddUpdateMoveTrimDeleteAndLyricStyle() {
+        val base = baseProject(listOf(clip("v1", 10_000_000L)))
+
+        val t1 = TextOverlay(id = "t1", text = "First", startUs = 0L, endUs = 2_000_000L)
+        val t2 = TextOverlay(id = "t2", text = "Second", startUs = 1_000_000L, endUs = 3_000_000L)
+
+        var project = TimelineOperations.addTextOverlay(base, t1)
+        project = TimelineOperations.addTextOverlay(project, t2)
+        assertEquals(0, project.textOverlays.first { it.id == "t1" }.zIndex)
+        assertEquals(1, project.textOverlays.first { it.id == "t2" }.zIndex)
+
+        // Update clamps fontSizeSp, opacity, scale
+        project = TimelineOperations.updateTextOverlay(
+            project,
+            t1.copy(
+                text = "Updated",
+                fontSizeSp = 200f,
+                opacity = 2f,
+                scale = 0.001f,
+                animation = TextAnimation.SLIDE_UP,
+            ),
+        )
+        val updated = project.textOverlays.first { it.id == "t1" }
+        assertEquals("Updated", updated.text)
+        assertEquals(TimelineOperations.MAX_TEXT_FONT_SIZE_SP, updated.fontSizeSp)
+        assertEquals(1f, updated.opacity)
+        assertEquals(TimelineOperations.MIN_OVERLAY_SCALE, updated.scale)
+        assertEquals(TextAnimation.SLIDE_UP, updated.animation)
+
+        // Move preserves duration and clamps >= 0
+        project = TimelineOperations.moveTextOverlay(project, "t1", 3_000_000L)
+        assertEquals(3_000_000L, project.textOverlays.first { it.id == "t1" }.startUs)
+        assertEquals(5_000_000L, project.textOverlays.first { it.id == "t1" }.endUs)
+
+        project = TimelineOperations.moveTextOverlay(project, "t1", -400_000L)
+        assertEquals(0L, project.textOverlays.first { it.id == "t1" }.startUs)
+        assertEquals(2_000_000L, project.textOverlays.first { it.id == "t1" }.endUs)
+
+        // Trim enforces MIN_CLIP_DURATION_US
+        project = TimelineOperations.trimTextOverlay(project, "t1", 1_950_000L, 2_000_000L)
+        assertEquals(1_800_000L, project.textOverlays.first { it.id == "t1" }.startUs)
+        assertEquals(TimelineOperations.MIN_CLIP_DURATION_US, project.textOverlays.first { it.id == "t1" }.durationUs)
+
+        // Delete
+        project = TimelineOperations.deleteTextOverlay(project, "t2")
+        assertEquals(listOf("t1"), project.textOverlays.map { it.id })
+
+        // LyricStyle clamping & no-op guard
+        val styled = TimelineOperations.updateLyricStyle(
+            project,
+            LyricStyleConfig(
+                preset = LyricStylePreset.PILL_BOX,
+                yNorm = 1.5f,
+                textSizeSp = 2f,
+            ),
+        )
+        assertEquals(LyricStylePreset.PILL_BOX, styled.lyricStyle.preset)
+        assertEquals(TimelineOperations.MAX_LYRIC_Y_NORM, styled.lyricStyle.yNorm)
+        assertEquals(TimelineOperations.MIN_LYRIC_FONT_SIZE_SP, styled.lyricStyle.textSizeSp)
+        assertEquals(styled, TimelineOperations.updateLyricStyle(styled, styled.lyricStyle))
+    }
 }

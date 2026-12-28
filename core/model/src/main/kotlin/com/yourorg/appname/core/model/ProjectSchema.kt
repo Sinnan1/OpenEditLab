@@ -48,6 +48,35 @@ data class TransitionNode(
     val durationUs: Long = 300_000L,
 )
 
+/** Entrance animation applied to a [TextOverlay]. */
+@Serializable
+enum class TextAnimation {
+    NONE,
+    FADE,
+    POP,
+    SLIDE_UP,
+}
+
+/** Visual style presets for burned-in kinetic lyrics. */
+@Serializable
+enum class LyricStylePreset {
+    KARAOKE_HIGHLIGHT,
+    MINIMAL_CENTER,
+    BOLD_REEL,
+    PILL_BOX,
+}
+
+/** Persisted styling configuration for burned-in lyric cues. */
+@Serializable
+data class LyricStyleConfig(
+    val preset: LyricStylePreset = LyricStylePreset.KARAOKE_HIGHLIGHT,
+    val fontId: String = "sans_bold",
+    val yNorm: Float = 0.80f,
+    val textSizeSp: Float = 26f,
+    val textColorArgb: Long = 0xFFFFFFFF,
+    val highlightColorArgb: Long = 0xFF00D1FF,
+)
+
 /** Text overlay positioned on the normalized canvas coordinate system. */
 @Serializable
 data class TextOverlay(
@@ -60,7 +89,18 @@ data class TextOverlay(
     val yNorm: Float = 0.5f,
     val scale: Float = 1f,
     val colorArgb: Long = 0xFFFFFFFF,
-)
+    val fontSizeSp: Float = 32f,
+    val strokeColorArgb: Long = 0xFF000000,
+    val strokeWidthPx: Float = 4f,
+    val backgroundColorArgb: Long = 0x00000000,
+    val rotationDegrees: Float = 0f,
+    val opacity: Float = 1f,
+    val animation: TextAnimation = TextAnimation.NONE,
+    val zIndex: Int = 0,
+) {
+    val durationUs: Long
+        get() = (endUs - startUs).coerceAtLeast(0L)
+}
 
 /** Image or PNG overlay placed on the normalized canvas coordinate system. */
 @Serializable
@@ -154,6 +194,7 @@ data class Project(
     val imageOverlays: List<ImageOverlay> = emptyList(),
     val textOverlays: List<TextOverlay> = emptyList(),
     val lyricCues: List<LyricCue> = emptyList(),
+    val lyricStyle: LyricStyleConfig = LyricStyleConfig(),
 ) {
     val totalDurationUs: Long
         get() = videoClips.sumOf { it.trimmedDurationUs }

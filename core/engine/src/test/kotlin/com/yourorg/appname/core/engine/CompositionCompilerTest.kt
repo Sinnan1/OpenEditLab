@@ -8,7 +8,9 @@ import androidx.media3.effect.OverlayEffect
 import com.yourorg.appname.core.model.AspectRatio
 import com.yourorg.appname.core.model.AudioClip
 import com.yourorg.appname.core.model.ImageOverlay
+import com.yourorg.appname.core.model.LyricCue
 import com.yourorg.appname.core.model.Project
+import com.yourorg.appname.core.model.TextOverlay
 import com.yourorg.appname.core.model.VideoClip
 import com.yourorg.appname.core.overlays.OverlayBitmapCache
 import org.junit.Assert.assertEquals
@@ -28,6 +30,8 @@ class CompositionCompilerTest {
         aspectRatio: AspectRatio = AspectRatio.PORTRAIT_9_16,
         audioClips: List<AudioClip> = emptyList(),
         imageOverlays: List<ImageOverlay> = emptyList(),
+        textOverlays: List<TextOverlay> = emptyList(),
+        lyricCues: List<LyricCue> = emptyList(),
     ): Project = Project(
         id = "proj-1",
         name = "Compile Test",
@@ -37,6 +41,8 @@ class CompositionCompilerTest {
         videoClips = clips,
         audioClips = audioClips,
         imageOverlays = imageOverlays,
+        textOverlays = textOverlays,
+        lyricCues = lyricCues,
     )
 
     private fun clip(
@@ -220,6 +226,35 @@ class CompositionCompilerTest {
             overlayBitmapCache = cache,
         )
         assertTrue(withOverlay!!.effects.videoEffects.any { it is OverlayEffect })
+    }
+
+    @Test
+    fun overlayEffectAttachesForTextOverlaysOrLyricsAlone() {
+        val cache = OverlayBitmapCache(context = DummyContextHolder.createMockContext())
+        val textOverlay = TextOverlay(
+            id = "t1",
+            text = "Hello",
+            startUs = 0L,
+            endUs = 2_000_000L,
+        )
+        val lyricCue = LyricCue(
+            id = "l1",
+            text = "Singing line",
+            startUs = 0L,
+            endUs = 2_000_000L,
+        )
+
+        val withTextOnly = compiler.compile(
+            project(listOf(clip("v1", hasAudio = true)), textOverlays = listOf(textOverlay)),
+            overlayBitmapCache = cache,
+        )
+        assertTrue(withTextOnly!!.effects.videoEffects.any { it is OverlayEffect })
+
+        val withLyricsOnly = compiler.compile(
+            project(listOf(clip("v1", hasAudio = true)), lyricCues = listOf(lyricCue)),
+            overlayBitmapCache = cache,
+        )
+        assertTrue(withLyricsOnly!!.effects.videoEffects.any { it is OverlayEffect })
     }
 
     private object DummyContextHolder {

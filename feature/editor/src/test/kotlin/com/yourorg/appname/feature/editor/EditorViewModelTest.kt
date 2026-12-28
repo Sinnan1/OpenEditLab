@@ -8,7 +8,10 @@ import com.yourorg.appname.core.engine.VideoClipMetadata
 import com.yourorg.appname.core.model.AdjustmentParams
 import com.yourorg.appname.core.model.AspectRatio
 import com.yourorg.appname.core.model.LyricCue
+import com.yourorg.appname.core.model.LyricStyleConfig
+import com.yourorg.appname.core.model.LyricStylePreset
 import com.yourorg.appname.core.model.Project
+import com.yourorg.appname.core.model.TextAnimation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -472,6 +475,67 @@ class EditorViewModelTest {
         viewModel.onUndo()
         advanceUntilIdle()
         assertEquals(2, viewModel.uiState.value.project!!.imageOverlays.size)
+    }
+
+    @Test
+    fun textOverlayAddUpdateMoveTrimDeleteUndoAndLyricStyle() = runTest {
+        val repo = createSeededRepo(emptyProject())
+        val metadataReader = FakeMediaMetadataReader(
+            map = mapOf("file:///v1.mp4" to VideoClipMetadata(10_000_000L, 1080, 1920, 0, true)),
+        )
+        var nextId = 1
+        val viewModel = EditorViewModel(
+            projectId = "proj-1",
+            projectRepository = repo,
+            metadataReader = metadataReader,
+            clockEpochMs = { 12_000L },
+            idGenerator = { "id-${nextId++}" },
+        )
+        advanceUntilIdle()
+
+        viewModel.onImportVideoUris(listOf("file:///v1.mp4"))
+        advanceUntilIdle()
+
+        val textId = viewModel.onAddTextOverlay(1_000_000L)!!
+        advanceUntilIdle()
+        assertEquals(textId, viewModel.uiState.value.selectedTextOverlayId)
+        assertEquals(1_000_000L, viewModel.uiState.value.project!!.textOverlays.single().startUs)
+        assertEquals(4_000_000L, viewModel.uiState.value.project!!.textOverlays.single().endUs)
+
+        val currentText = viewModel.uiState.value.project!!.textOverlays.single()
+        viewModel.onUpdateTextOverlay(currentText.copy(text = "Big Title", animation = TextAnimation.POP))
+        advanceUntilIdle()
+        assertEquals("Big Title", viewModel.uiState.value.project!!.textOverlays.single().text)
+        assertEquals(TextAnimation.POP, viewModel.uiState.value.project!!.textOverlays.single().animation)
+
+        viewModel.onMoveTextOverlay(textId, 2_000_000L)
+        advanceUntilIdle()
+        assertEquals(2_000_000L, viewModel.uiState.value.project!!.textOverlays.single().startUs)
+        assertEquals(5_000_000L, viewModel.uiState.value.project!!.textOverlays.single().endUs)
+
+        viewModel.onTrimTextOverlay(textId, 2_500_000L, 4_000_000L)
+        advanceUntilIdle()
+        assertEquals(1_500_000L, viewModel.uiState.value.project!!.textOverlays.single().durationUs)
+
+        val newStyle = LyricStyleConfig(
+            preset = LyricStylePreset.BOLD_REEL,
+            yNorm = 0.7f,
+            textSizeSp = 32f,
+        )
+        viewModel.onUpdateLyricStyle(newStyle)
+        advanceTimeBy(EditorViewModel.AUTO_SAVE_DEBOUNCE_MS + 50L)
+        advanceUntilIdle()
+        assertEquals(newStyle, repo.loadProject("proj-1")?.lyricStyle)
+
+        viewModel.onDeleteTextOverlay(textId)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.project!!.textOverlays.isEmpty())
+        assertEquals(TimelineSelection.None, viewModel.uiState.value.selection)
+
+        // Undo delete -> restores text overlay
+        viewModel.onUndo()
+        advanceUntilIdle()
+        assertEquals(1, viewModel.uiState.value.project!!.textOverlays.size)
     }
 
     private class FakeMediaMetadataReader(

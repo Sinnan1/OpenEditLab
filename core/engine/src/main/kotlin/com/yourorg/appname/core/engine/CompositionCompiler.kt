@@ -18,8 +18,12 @@ import com.yourorg.appname.core.model.AdjustmentParams
 import com.yourorg.appname.core.model.AspectRatio
 import com.yourorg.appname.core.model.AudioClip
 import com.yourorg.appname.core.model.ImageOverlay
+import com.yourorg.appname.core.model.LyricCue
+import com.yourorg.appname.core.model.LyricStyleConfig
 import com.yourorg.appname.core.model.Project
+import com.yourorg.appname.core.model.TextOverlay
 import com.yourorg.appname.core.model.VideoClip
+import com.yourorg.appname.core.overlays.FontRegistry
 import com.yourorg.appname.core.overlays.OverlayBitmapCache
 import com.yourorg.appname.core.overlays.TimelineBitmapOverlay
 import com.yourorg.appname.core.shaders.BuiltInEffectRegistry
@@ -45,7 +49,11 @@ class CompositionCompiler {
         liveEffectLookup: ((clipId: String, effectId: String) -> (() -> Float)?)? = null,
         effectRegistry: EffectRegistry = BuiltInEffectRegistry,
         overlayBitmapCache: OverlayBitmapCache? = null,
+        fontRegistry: FontRegistry? = null,
         liveImageOverlaysProvider: (() -> List<ImageOverlay>)? = null,
+        liveTextOverlaysProvider: (() -> List<TextOverlay>)? = null,
+        liveLyricCuesProvider: (() -> List<LyricCue>)? = null,
+        liveLyricStyleProvider: (() -> LyricStyleConfig)? = null,
         perClipVideoEffects: (VideoClip) -> List<Effect> = { emptyList() },
     ): Composition? {
         if (project.videoClips.isEmpty()) return null
@@ -134,15 +142,28 @@ class CompositionCompiler {
             Presentation.LAYOUT_SCALE_TO_FIT,
         )
 
+        val hasImageOverlays = project.imageOverlays.isNotEmpty()
+        val hasTextOverlays = project.textOverlays.isNotEmpty()
+        val hasLyrics = project.lyricCues.isNotEmpty()
+        val shouldAttachOverlayEffect =
+            (hasImageOverlays && overlayBitmapCache != null) || hasTextOverlays || hasLyrics
+
         val compositionVideoEffects = buildList<Effect> {
             add(presentation)
-            if (project.imageOverlays.isNotEmpty() && overlayBitmapCache != null) {
-                val overlaysProvider = liveImageOverlaysProvider ?: { project.imageOverlays }
+            if (shouldAttachOverlayEffect && overlayBitmapCache != null) {
+                val imagesProvider = liveImageOverlaysProvider ?: { project.imageOverlays }
+                val textsProvider = liveTextOverlaysProvider ?: { project.textOverlays }
+                val lyricsProvider = liveLyricCuesProvider ?: { project.lyricCues }
+                val styleProvider = liveLyricStyleProvider ?: { project.lyricStyle }
                 val bitmapOverlay = TimelineBitmapOverlay(
-                    imageOverlaysProvider = overlaysProvider,
+                    imageOverlaysProvider = imagesProvider,
                     bitmapCache = overlayBitmapCache,
                     canvasWidth = width,
                     canvasHeight = height,
+                    textOverlaysProvider = textsProvider,
+                    lyricCuesProvider = lyricsProvider,
+                    lyricStyleProvider = styleProvider,
+                    fontRegistry = fontRegistry,
                 )
                 add(OverlayEffect(listOf(bitmapOverlay)))
             }

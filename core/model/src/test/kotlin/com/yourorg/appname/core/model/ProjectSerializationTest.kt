@@ -89,6 +89,14 @@ class ProjectSerializationTest {
                     yNorm = 0.8f,
                     scale = 1.5f,
                     colorArgb = 0xFFFFAA00L,
+                    fontSizeSp = 38f,
+                    strokeColorArgb = 0xFF112233L,
+                    strokeWidthPx = 6f,
+                    backgroundColorArgb = 0xAA000000L,
+                    rotationDegrees = -8.5f,
+                    opacity = 0.9f,
+                    animation = TextAnimation.POP,
+                    zIndex = 3,
                 ),
             ),
             lyricCues = listOf(
@@ -102,6 +110,14 @@ class ProjectSerializationTest {
                         LyricWord(text = "two", startUs = 700_000L, endUs = 1_500_000L),
                     ),
                 ),
+            ),
+            lyricStyle = LyricStyleConfig(
+                preset = LyricStylePreset.BOLD_REEL,
+                fontId = "condensed",
+                yNorm = 0.72f,
+                textSizeSp = 30f,
+                textColorArgb = 0xFFFFFFFF,
+                highlightColorArgb = 0xFFFFD60A,
             ),
         )
 
@@ -177,5 +193,44 @@ class ProjectSerializationTest {
         assertEquals(3_000_000L, audio.trimmedDurationUs)
         assertEquals(4_000_000L, audio.timelineEndUs)
         assertTrue(decoded.imageOverlays.isEmpty())
+    }
+
+    @Test
+    fun backwardCompatibilityForLegacyTextOverlayAndMissingLyricStyle() {
+        val legacyJson = """
+            {
+              "schemaVersion": 1,
+              "id": "legacy-text",
+              "name": "Legacy Text",
+              "createdAtEpochMs": 1000,
+              "updatedAtEpochMs": 2000,
+              "textOverlays": [
+                {
+                  "id": "t1",
+                  "text": "Old Title",
+                  "startUs": 0,
+                  "endUs": 2500000,
+                  "fontId": "default",
+                  "xNorm": 0.5,
+                  "yNorm": 0.5,
+                  "scale": 1.0,
+                  "colorArgb": 4294967295
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val decoded = ProjectJson.decodeFromString(Project.serializer(), legacyJson)
+        val t = decoded.textOverlays.single()
+        assertEquals(32f, t.fontSizeSp)
+        assertEquals(0xFF000000L, t.strokeColorArgb)
+        assertEquals(4f, t.strokeWidthPx)
+        assertEquals(0x00000000L, t.backgroundColorArgb)
+        assertEquals(0f, t.rotationDegrees)
+        assertEquals(1f, t.opacity)
+        assertEquals(TextAnimation.NONE, t.animation)
+        assertEquals(0, t.zIndex)
+        assertEquals(2_500_000L, t.durationUs)
+        assertEquals(LyricStyleConfig(), decoded.lyricStyle)
     }
 }

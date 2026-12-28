@@ -7,6 +7,12 @@ object TimelineOperations {
     const val MAX_VOLUME: Float = 2f
     const val MIN_OVERLAY_SCALE: Float = 0.05f
     const val MAX_OVERLAY_SCALE: Float = 3.0f
+    const val MIN_TEXT_FONT_SIZE_SP: Float = 12f
+    const val MAX_TEXT_FONT_SIZE_SP: Float = 96f
+    const val MIN_LYRIC_Y_NORM: Float = 0.10f
+    const val MAX_LYRIC_Y_NORM: Float = 0.92f
+    const val MIN_LYRIC_FONT_SIZE_SP: Float = 14f
+    const val MAX_LYRIC_FONT_SIZE_SP: Float = 56f
 
     fun appendClip(project: Project, clip: VideoClip): Project =
         project.copy(videoClips = project.videoClips + clip)
@@ -344,6 +350,105 @@ object TimelineOperations {
         return project.copy(imageOverlays = updated)
     }
 
+    // ---- Text overlay & lyric style layers ----
+
+    fun addTextOverlay(
+        project: Project,
+        overlay: TextOverlay,
+    ): Project {
+        val nextZ = (project.textOverlays.maxOfOrNull { it.zIndex } ?: -1) + 1
+        val normalized = normalizeTextOverlay(overlay).copy(zIndex = nextZ)
+        return project.copy(textOverlays = project.textOverlays + normalized)
+    }
+
+    fun updateTextOverlay(
+        project: Project,
+        overlay: TextOverlay,
+    ): Project {
+        val index = project.textOverlays.indexOfFirst { it.id == overlay.id }
+        if (index == -1) return project
+        val existing = project.textOverlays[index]
+        val normalized = normalizeTextOverlay(overlay)
+        if (normalized == existing) return project
+        return project.replaceTextOverlayAt(index, normalized)
+    }
+
+    fun moveTextOverlay(
+        project: Project,
+        overlayId: String,
+        newStartUs: Long,
+    ): Project {
+        val index = project.textOverlays.indexOfFirst { it.id == overlayId }
+        if (index == -1) return project
+        val existing = project.textOverlays[index]
+        val durationUs = existing.durationUs
+        val clampedStart = newStartUs.coerceAtLeast(0L)
+        val updated = existing.copy(startUs = clampedStart, endUs = clampedStart + durationUs)
+        if (updated == existing) return project
+        return project.replaceTextOverlayAt(index, updated)
+    }
+
+    fun trimTextOverlay(
+        project: Project,
+        overlayId: String,
+        newStartUs: Long,
+        newEndUs: Long,
+    ): Project {
+        val index = project.textOverlays.indexOfFirst { it.id == overlayId }
+        if (index == -1) return project
+        val existing = project.textOverlays[index]
+        val movedStart = newStartUs != existing.startUs
+        val movedEnd = newEndUs != existing.endUs
+        val clampedStart: Long
+        val clampedEnd: Long
+        if (movedStart && !movedEnd) {
+            clampedEnd = existing.endUs.coerceAtLeast(MIN_CLIP_DURATION_US)
+            clampedStart = newStartUs.coerceIn(0L, clampedEnd - MIN_CLIP_DURATION_US)
+        } else {
+            clampedStart = newStartUs.coerceAtLeast(0L)
+            clampedEnd = newEndUs.coerceAtLeast(clampedStart + MIN_CLIP_DURATION_US)
+        }
+        val updated = existing.copy(startUs = clampedStart, endUs = clampedEnd)
+        if (updated == existing) return project
+        return project.replaceTextOverlayAt(index, updated)
+    }
+
+    fun deleteTextOverlay(
+        project: Project,
+        overlayId: String,
+    ): Project {
+        val updated = project.textOverlays.filterNot { it.id == overlayId }
+        if (updated.size == project.textOverlays.size) return project
+        return project.copy(textOverlays = updated)
+    }
+
+    fun updateLyricStyle(
+        project: Project,
+        style: LyricStyleConfig,
+    ): Project {
+        val normalized = style.copy(
+            yNorm = style.yNorm.coerceIn(MIN_LYRIC_Y_NORM, MAX_LYRIC_Y_NORM),
+            textSizeSp = style.textSizeSp.coerceIn(MIN_LYRIC_FONT_SIZE_SP, MAX_LYRIC_FONT_SIZE_SP),
+        )
+        if (normalized == project.lyricStyle) return project
+        return project.copy(lyricStyle = normalized)
+    }
+
+    private fun normalizeTextOverlay(overlay: TextOverlay): TextOverlay {
+        val safeStart = overlay.startUs.coerceAtLeast(0L)
+        val safeEnd = overlay.endUs.coerceAtLeast(safeStart + MIN_CLIP_DURATION_US)
+        return overlay.copy(
+            startUs = safeStart,
+            endUs = safeEnd,
+            xNorm = overlay.xNorm.coerceIn(0f, 1f),
+            yNorm = overlay.yNorm.coerceIn(0f, 1f),
+            scale = overlay.scale.coerceIn(MIN_OVERLAY_SCALE, MAX_OVERLAY_SCALE),
+            fontSizeSp = overlay.fontSizeSp.coerceIn(MIN_TEXT_FONT_SIZE_SP, MAX_TEXT_FONT_SIZE_SP),
+            strokeWidthPx = overlay.strokeWidthPx.coerceIn(0f, 24f),
+            opacity = overlay.opacity.coerceIn(0f, 1f),
+        )
+    }
+
     fun setClipEffect(
         project: Project,
         clipId: String,
@@ -476,5 +581,11 @@ object TimelineOperations {
         val updated = imageOverlays.toMutableList()
         updated[index] = overlay
         return copy(imageOverlays = updated)
+    }
+
+    private fun Project.replaceTextOverlayAt(index: Int, overlay: TextOverlay): Project {
+        val updated = textOverlays.toMutableList()
+        updated[index] = overlay
+        return copy(textOverlays = updated)
     }
 }

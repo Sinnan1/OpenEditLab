@@ -5,6 +5,8 @@ import com.yourorg.appname.core.lyrics.InstalledWhisperModel
 import com.yourorg.appname.core.lyrics.WhisperModelTier
 import com.yourorg.appname.core.model.LyricCue
 import com.yourorg.appname.core.model.Project
+import com.yourorg.appname.core.overlays.FontRegistry
+import com.yourorg.appname.core.overlays.FontSpec
 
 /** Lifecycle state for local Whisper model setup and offline transcription. */
 sealed interface LyricGenerationState {
@@ -21,6 +23,7 @@ sealed interface TimelineSelection {
     data class VideoClipSelection(val clipId: String) : TimelineSelection
     data class AudioClipSelection(val clipId: String) : TimelineSelection
     data class ImageOverlaySelection(val overlayId: String) : TimelineSelection
+    data class TextOverlaySelection(val overlayId: String) : TimelineSelection
 }
 
 /** Immutable UI state for the CapCut-style Editor screen. */
@@ -40,6 +43,7 @@ data class EditorUiState(
     val selectedLanguageCode: String = "auto",
     val useDtwTiming: Boolean = false,
     val streamingLyricCues: List<LyricCue> = emptyList(),
+    val availableFonts: List<FontSpec> = FontRegistry.builtInFonts(),
     val errorMessage: String? = null,
     val snackbarMessage: String? = null,
 ) {
@@ -51,4 +55,7 @@ data class EditorUiState(
 
     val selectedImageOverlayId: String?
         get() = (selection as? TimelineSelection.ImageOverlaySelection)?.overlayId
+
+    val selectedTextOverlayId: String?
+        get() = (selection as? TimelineSelection.TextOverlaySelection)?.overlayId
 }

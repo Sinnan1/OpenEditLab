@@ -16,10 +16,13 @@ import com.yourorg.appname.core.model.AudioClip
 import com.yourorg.appname.core.model.EffectNode
 import com.yourorg.appname.core.model.ImageOverlay
 import com.yourorg.appname.core.model.LyricCue
+import com.yourorg.appname.core.model.LyricStyleConfig
 import com.yourorg.appname.core.model.Project
+import com.yourorg.appname.core.model.TextOverlay
 import com.yourorg.appname.core.model.TimelineOperations
 import com.yourorg.appname.core.model.UndoRedoStack
 import com.yourorg.appname.core.model.VideoClip
+import com.yourorg.appname.core.overlays.FontRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +42,7 @@ class EditorViewModel(
     private val projectRepository: ProjectRepository,
     private val metadataReader: MediaMetadataReader,
     private val lyricsGenerator: OfflineLyricsGenerator? = null,
+    private val fontRegistry: FontRegistry? = null,
     private val recommendedModelTier: WhisperModelTier = WhisperModelTier.SMALL_Q5_1,
     private val clockEpochMs: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
@@ -61,6 +65,12 @@ class EditorViewModel(
     init {
         loadProject()
         refreshModelStatus()
+        refreshFonts()
+    }
+
+    fun refreshFonts() {
+        val registry = fontRegistry ?: return
+        _uiState.update { it.copy(availableFonts = registry.listFonts()) }
     }
 
     fun refreshModelStatus() {
@@ -212,6 +222,15 @@ class EditorViewModel(
             TimelineSelection.None
         } else {
             TimelineSelection.ImageOverlaySelection(overlayId)
+        }
+        _uiState.update { it.copy(selection = next) }
+    }
+
+    fun onSelectTextOverlay(overlayId: String?) {
+        val next = if (overlayId == null) {
+            TimelineSelection.None
+        } else {
+            TimelineSelection.TextOverlaySelection(overlayId)
         }
         _uiState.update { it.copy(selection = next) }
     }
@@ -418,6 +437,118 @@ class EditorViewModel(
             _uiState.value.selection
         }
         applyEdit(updated, selection = nextSelection)
+    }
+
+    // ---- Text overlay & lyric style operations ----
+
+    fun onAddTextOverlay(atPositionUs: Long): String? {
+        val current = _uiState.value.project ?: return null
+        val startUs = atPositionUs.coerceAtLeast(0L)
+        val totalUs = current.totalDurationUs
+        val endUs = if (totalUs >= TimelineOperations.MIN_CLIP_DURATION_US) {
+            (startUs + DEFAULT_TEXT_OVERLAY_DURATION_US).coerceAtMost(totalUs)
+                .coerceAtLeast(startUs + TimelineOperations.MIN_CLIP_DURATION_US)
+        } else {
+            startUs + DEFAULT_TEXT_OVERLAY_DURATION_US
+        }
+        val overlayId = idGenerator()
+        val overlay = TextOverlay(
+            id = overlayId,
+            text = "Tap to edit",
+            startUs = startUs,
+            endUs = endUs,
+            fontId = FontRegistry.FONT_ID_SANS_BOLD,
+            xNorm = 0.5f,
+            yNorm = 0.45f,
+            scale = 1f,
+            colorArgb = 0xFFFFFFFF,
+            fontSizeSp = 32f,
+            strokeColorArgb = 0xFF000000,
+            strokeWidthPx = 4f,
+        )
+        val updated = TimelineOperations.addTextOverlay(current, overlay)
+        applyEdit(updated, selection = TimelineSelection.TextOverlaySelection(overlayId))
+        return overlayId
+    }
+
+    fun onUpdateTextOverlay(overlay: TextOverlay) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.updateTextOverlay(current, overlay)
+        if (updated == current) return
+        applyEdit(updated, selection = TimelineSelection.TextOverlaySelection(overlay.id))
+    }
+
+    fun onMoveTextOverlay(overlayId: String, newStartUs: Long) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.moveTextOverlay(current, overlayId, newStartUs)
+        if (updated == current) return
+        applyEdit(updated, selection = TimelineSelection.TextOverlaySelection(overlayId))
+    }
+
+    fun onTrimTextOverlay(overlayId: String, newStartUs: Long, newEndUs: Long) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.trimTextOverlay(current, overlayId, newStartUs, newEndUs)
+        if (updated == current) return
+        applyEdit(updated, selection = TimelineSelection.TextOverlaySelection(overlayId))
+    }
+
+    fun onDeleteTextOverlay(overlayId: String) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.deleteTextOverlay(current, overlayId)
+        if (updated == current) return
+        val nextSelection = if (_uiState.value.selectedTextOverlayId == overlayId) {
+            TimelineSelection.None
+        } else {
+            _uiState.value.selection
+        }
+        applyEdit(updated, selection = nextSelection)
+    }
+
+    fun onUpdateLyricStyle(style: LyricStyleConfig) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.updateLyricStyle(current, style)
+        if (updated == current) return
+        applyEdit(updated, selection = _uiState.value.selection)
+    }
+
+    fun onImportCustomFont(
+        uri: Uri,
+        displayName: String? = null,
+        applyToTextOverlayId: String? = null,
+        applyToLyrics: Boolean = false,
+    ) {
+        val registry = fontRegistry ?: run {
+            _uiState.update { it.copy(snackbarMessage = "Font manager unavailable") }
+            return
+        }
+        viewModelScope.launch {
+            runCatching { registry.importFont(uri, displayName) }
+                .onSuccess { spec ->
+                    _uiState.update {
+                        it.copy(
+                            availableFonts = registry.listFonts(),
+                            snackbarMessage = "Imported font ${spec.displayName}",
+                        )
+                    }
+                    if (applyToTextOverlayId != null) {
+                        val existing = _uiState.value.project?.textOverlays
+                            ?.firstOrNull { it.id == applyToTextOverlayId }
+                        if (existing != null) {
+                            onUpdateTextOverlay(existing.copy(fontId = spec.id))
+                        }
+                    } else if (applyToLyrics) {
+                        val style = _uiState.value.project?.lyricStyle
+                        if (style != null) {
+                            onUpdateLyricStyle(style.copy(fontId = spec.id))
+                        }
+                    }
+                }
+                .onFailure { error ->
+                    _uiState.update {
+                        it.copy(snackbarMessage = error.localizedMessage ?: "Failed to import font")
+                    }
+                }
+        }
     }
 
     fun onUpdateClipAdjustments(
@@ -853,6 +984,8 @@ class EditorViewModel(
             if (project.audioClips.any { it.id == selection.clipId }) selection else TimelineSelection.None
         is TimelineSelection.ImageOverlaySelection ->
             if (project.imageOverlays.any { it.id == selection.overlayId }) selection else TimelineSelection.None
+        is TimelineSelection.TextOverlaySelection ->
+            if (project.textOverlays.any { it.id == selection.overlayId }) selection else TimelineSelection.None
     }
 
     private fun scheduleAutoSave() {
@@ -886,12 +1019,14 @@ class EditorViewModel(
     companion object {
         const val AUTO_SAVE_DEBOUNCE_MS = 400L
         const val DEFAULT_IMAGE_OVERLAY_DURATION_US = 3_000_000L
+        const val DEFAULT_TEXT_OVERLAY_DURATION_US = 3_000_000L
 
         fun factory(
             projectId: String,
             projectRepository: ProjectRepository,
             metadataReader: MediaMetadataReader,
             lyricsGenerator: OfflineLyricsGenerator? = null,
+            fontRegistry: FontRegistry? = null,
             recommendedModelTier: WhisperModelTier = WhisperModelTier.SMALL_Q5_1,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
@@ -904,6 +1039,7 @@ class EditorViewModel(
                     projectRepository = projectRepository,
                     metadataReader = metadataReader,
                     lyricsGenerator = lyricsGenerator,
+                    fontRegistry = fontRegistry,
                     recommendedModelTier = recommendedModelTier,
                 ) as T
             }

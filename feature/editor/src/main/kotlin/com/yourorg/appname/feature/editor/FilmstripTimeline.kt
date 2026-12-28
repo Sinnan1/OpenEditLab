@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -68,6 +69,8 @@ import androidx.compose.ui.zIndex
 import com.yourorg.appname.core.engine.ThumbnailExtractor
 import com.yourorg.appname.core.model.AudioClip
 import com.yourorg.appname.core.model.ImageOverlay
+import com.yourorg.appname.core.model.LyricCue
+import com.yourorg.appname.core.model.TextOverlay
 import com.yourorg.appname.core.model.TimelineOperations
 import com.yourorg.appname.core.model.VideoClip
 import java.util.Locale
@@ -87,12 +90,17 @@ private val TimelineHandleColor = Color.White
 private val TimelineHandleGrip = Color(0xFF18181D)
 private val OverlayPillBg = Color(0xFF3E316E)
 private val OverlayPillBorder = Color(0xFF9F8CFF)
+private val TextPillBg = Color(0xFF5A3714)
+private val TextPillBorder = Color(0xFFFFA94D)
+private val LyricPillBg = Color(0xFF0E3F4B)
+private val LyricPillBorder = Color(0xFF00D1FF)
 private val AudioPillBg = Color(0xFF124438)
 private val AudioPillBorder = Color(0xFF1FD6A0)
 
 private val RULER_HEIGHT = 24.dp
 private val VIDEO_TRACK_HEIGHT = 56.dp
 private val LAYER_LANE_HEIGHT = 32.dp
+private val LYRIC_LANE_HEIGHT = 28.dp
 private val TRIM_HANDLE_VISUAL_WIDTH = 16.dp
 private val LAYER_HANDLE_VISUAL_WIDTH = 12.dp
 private val TRIM_HANDLE_TOUCH_WIDTH = 28.dp
@@ -107,7 +115,7 @@ private data class ActiveTrimState(
     val previewEndUs: Long,
 )
 
-private enum class LayerKind { AUDIO, OVERLAY }
+private enum class LayerKind { AUDIO, OVERLAY, TEXT }
 private enum class LayerDragMode { MOVE, TRIM_LEFT, TRIM_RIGHT }
 
 private data class ActiveLayerDragState(
@@ -124,6 +132,8 @@ fun FilmstripTimeline(
     clips: List<VideoClip>,
     audioClips: List<AudioClip> = emptyList(),
     imageOverlays: List<ImageOverlay> = emptyList(),
+    textOverlays: List<TextOverlay> = emptyList(),
+    lyricCues: List<LyricCue> = emptyList(),
     selection: TimelineSelection = TimelineSelection.None,
     currentPositionUs: Long,
     totalDurationUs: Long,
@@ -136,12 +146,16 @@ fun FilmstripTimeline(
     onSelectClip: (String?) -> Unit,
     onSelectAudioClip: (String?) -> Unit = {},
     onSelectImageOverlay: (String?) -> Unit = {},
+    onSelectTextOverlay: (String?) -> Unit = {},
+    onLyricCueClick: (LyricCue) -> Unit = {},
     onClearSelection: () -> Unit = { onSelectClip(null) },
     onTrimClip: (clipId: String, newTrimStartUs: Long, newTrimEndUs: Long) -> Unit,
     onMoveAudioClip: (clipId: String, newTimelineStartUs: Long) -> Unit = { _, _ -> },
     onTrimAudioClip: (clipId: String, newTrimStartUs: Long, newTrimEndUs: Long) -> Unit = { _, _, _ -> },
     onMoveImageOverlay: (overlayId: String, newStartUs: Long) -> Unit = { _, _ -> },
     onTrimImageOverlay: (overlayId: String, newStartUs: Long, newEndUs: Long) -> Unit = { _, _, _ -> },
+    onMoveTextOverlay: (overlayId: String, newStartUs: Long) -> Unit = { _, _ -> },
+    onTrimTextOverlay: (overlayId: String, newStartUs: Long, newEndUs: Long) -> Unit = { _, _, _ -> },
     onAddClipClick: () -> Unit,
     onAddAudioClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -149,6 +163,7 @@ fun FilmstripTimeline(
     val selectedClipId = (selection as? TimelineSelection.VideoClipSelection)?.clipId
     val selectedAudioClipId = (selection as? TimelineSelection.AudioClipSelection)?.clipId
     val selectedImageOverlayId = (selection as? TimelineSelection.ImageOverlaySelection)?.overlayId
+    val selectedTextOverlayId = (selection as? TimelineSelection.TextOverlaySelection)?.overlayId
 
     val density = LocalDensity.current
     val densityValue = density.density
@@ -211,6 +226,9 @@ fun FilmstripTimeline(
     }
     val sortedImageOverlays = remember(imageOverlays) {
         imageOverlays.sortedWith(compareByDescending<ImageOverlay> { it.zIndex }.thenBy { it.id })
+    }
+    val sortedTextOverlays = remember(textOverlays) {
+        textOverlays.sortedWith(compareByDescending<TextOverlay> { it.zIndex }.thenBy { it.id })
     }
 
     // 0. Re-anchor scroll position after pinch-to-zoom remeasures timeline width
@@ -282,13 +300,13 @@ fun FilmstripTimeline(
         }
     }
 
-    val maxLayerEndUs = remember(effectiveTotalDurationUs, audioClips, imageOverlays) {
-        max(
+    val maxLayerEndUs = remember(effectiveTotalDurationUs, audioClips, imageOverlays, textOverlays, lyricCues) {
+        maxOf(
             effectiveTotalDurationUs,
-            max(
-                audioClips.maxOfOrNull { it.timelineEndUs } ?: 0L,
-                imageOverlays.maxOfOrNull { it.endUs } ?: 0L,
-            ),
+            audioClips.maxOfOrNull { it.timelineEndUs } ?: 0L,
+            imageOverlays.maxOfOrNull { it.endUs } ?: 0L,
+            textOverlays.maxOfOrNull { it.endUs } ?: 0L,
+            lyricCues.maxOfOrNull { it.endUs } ?: 0L,
         )
     }
 
@@ -590,6 +608,139 @@ fun FilmstripTimeline(
                                     .width(widthDp)
                                     .height(LAYER_LANE_HEIGHT),
                             )
+                        }
+                    }
+
+                    // Text Overlay lanes (32dp each, amber/orange)
+                    sortedTextOverlays.forEach { textOverlay ->
+                        val drag = activeLayerDrag?.takeIf {
+                            it.kind == LayerKind.TEXT && it.id == textOverlay.id
+                        }
+                        val displayStartUs = drag?.previewTrimStartUs ?: textOverlay.startUs
+                        val displayEndUs = drag?.previewTrimEndUs ?: textOverlay.endUs
+                        val leftDp = with(density) { TimelineGeometry.timeUsToPx(displayStartUs, pxPerSec).toDp() }
+                        val widthDp = with(density) {
+                            TimelineGeometry.timeUsToPx((displayEndUs - displayStartUs).coerceAtLeast(0L), pxPerSec)
+                                .coerceAtLeast(28f).toDp()
+                        }
+                        val isSelected = textOverlay.id == selectedTextOverlayId
+
+                        Box(
+                            modifier = Modifier
+                                .width(maxOf(trackRowWidthDp, 180.dp))
+                                .height(LAYER_LANE_HEIGHT),
+                        ) {
+                            DraggableLayerPill(
+                                id = textOverlay.id,
+                                label = textOverlay.text.ifBlank { "Text" },
+                                durationUs = (displayEndUs - displayStartUs).coerceAtLeast(0L),
+                                icon = Icons.Rounded.TextFields,
+                                bgColor = TextPillBg,
+                                borderColor = if (isSelected) Color.White else TextPillBorder,
+                                isSelected = isSelected,
+                                pxPerSec = pxPerSec,
+                                onClick = {
+                                    onSelectTextOverlay(if (isSelected) null else textOverlay.id)
+                                },
+                                onBodyDragStart = {
+                                    if (latestIsPlaying) latestOnPause()
+                                    if (!isSelected) onSelectTextOverlay(textOverlay.id)
+                                },
+                                onBodyDrag = { deltaUs ->
+                                    val dur = textOverlay.durationUs
+                                    val nextStart = (textOverlay.startUs + deltaUs).coerceAtLeast(0L)
+                                    activeLayerDrag = ActiveLayerDragState(
+                                        kind = LayerKind.TEXT,
+                                        id = textOverlay.id,
+                                        mode = LayerDragMode.MOVE,
+                                        previewTimelineStartUs = nextStart,
+                                        previewTrimStartUs = nextStart,
+                                        previewTrimEndUs = nextStart + dur,
+                                    )
+                                },
+                                onBodyDragEnd = {
+                                    val committed = activeLayerDrag
+                                    activeLayerDrag = null
+                                    if (committed != null) {
+                                        onMoveTextOverlay(committed.id, committed.previewTrimStartUs)
+                                    }
+                                },
+                                onTrimDrag = { edge, deltaUs ->
+                                    val minDur = TimelineOperations.MIN_CLIP_DURATION_US
+                                    val nextStart: Long
+                                    val nextEnd: Long
+                                    if (edge == TrimEdge.LEFT) {
+                                        nextEnd = textOverlay.endUs
+                                        nextStart = (textOverlay.startUs + deltaUs).coerceIn(0L, nextEnd - minDur)
+                                    } else {
+                                        nextStart = textOverlay.startUs
+                                        nextEnd = (textOverlay.endUs + deltaUs).coerceAtLeast(nextStart + minDur)
+                                    }
+                                    activeLayerDrag = ActiveLayerDragState(
+                                        kind = LayerKind.TEXT,
+                                        id = textOverlay.id,
+                                        mode = if (edge == TrimEdge.LEFT) LayerDragMode.TRIM_LEFT else LayerDragMode.TRIM_RIGHT,
+                                        previewTimelineStartUs = nextStart,
+                                        previewTrimStartUs = nextStart,
+                                        previewTrimEndUs = nextEnd,
+                                    )
+                                },
+                                onTrimDragEnd = {
+                                    val committed = activeLayerDrag
+                                    activeLayerDrag = null
+                                    if (committed != null) {
+                                        onTrimTextOverlay(
+                                            committed.id,
+                                            committed.previewTrimStartUs,
+                                            committed.previewTrimEndUs,
+                                        )
+                                    }
+                                },
+                                onDragCancel = { activeLayerDrag = null },
+                                modifier = Modifier
+                                    .offset(x = leftDp)
+                                    .width(widthDp)
+                                    .height(LAYER_LANE_HEIGHT),
+                            )
+                        }
+                    }
+
+                    // Cyan Lyrics lane (28dp, shown when lyricCues is non-empty)
+                    if (lyricCues.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .width(maxOf(trackRowWidthDp, 180.dp))
+                                .height(LYRIC_LANE_HEIGHT),
+                        ) {
+                            lyricCues.forEach { cue ->
+                                val leftDp = with(density) {
+                                    TimelineGeometry.timeUsToPx(cue.startUs.coerceAtLeast(0L), pxPerSec).toDp()
+                                }
+                                val widthDp = with(density) {
+                                    TimelineGeometry.timeUsToPx((cue.endUs - cue.startUs).coerceAtLeast(0L), pxPerSec)
+                                        .coerceAtLeast(24f).toDp()
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .offset(x = leftDp)
+                                        .width(widthDp)
+                                        .height(LYRIC_LANE_HEIGHT)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(LyricPillBg)
+                                        .border(1.dp, LyricPillBorder.copy(alpha = 0.8f), RoundedCornerShape(5.dp))
+                                        .clickable { onLyricCueClick(cue) }
+                                        .padding(horizontal = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = cue.text,
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                         }
                     }
 

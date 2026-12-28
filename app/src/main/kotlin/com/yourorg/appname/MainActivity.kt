@@ -106,6 +106,7 @@ class MainActivity : ComponentActivity() {
                             metadataReader = metadataReader,
                             lyricsGenerator = lyricsGenerator,
                             overlayBitmapCache = container.overlayBitmapCache,
+                            fontRegistry = container.fontRegistry,
                             onNavigateBack = navigateBack,
                         )
                     }

@@ -15,6 +15,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateRotation
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FlipToBack
 import androidx.compose.material.icons.rounded.FlipToFront
 import androidx.compose.material.icons.rounded.Image
@@ -54,6 +56,8 @@ import androidx.compose.material.icons.rounded.Opacity
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Style
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
@@ -83,13 +87,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -114,9 +114,12 @@ import com.yourorg.appname.core.lyrics.DeviceTierRecommender
 import com.yourorg.appname.core.lyrics.OfflineLyricsGenerator
 import com.yourorg.appname.core.model.AspectRatio
 import com.yourorg.appname.core.model.ImageOverlay
-import com.yourorg.appname.core.model.LyricCue
+import com.yourorg.appname.core.model.LyricStyleConfig
+import com.yourorg.appname.core.model.TextOverlay
 import com.yourorg.appname.core.model.TimelineOperations
+import com.yourorg.appname.core.overlays.FontRegistry
 import com.yourorg.appname.core.overlays.LiveOverlayTransformHolder
+import com.yourorg.appname.core.overlays.LiveTextTransformHolder
 import com.yourorg.appname.core.overlays.OverlayBitmapCache
 import com.yourorg.appname.core.shaders.LiveAdjustmentHolder
 import com.yourorg.appname.core.shaders.LiveEffectHolder
@@ -141,6 +144,7 @@ private data class CompositionStructureKey(
     val clipKeys: List<ClipStructureKey>,
     val audioKeys: List<AudioStructureKey>,
     val overlayKeys: List<OverlayStructureKey>,
+    val hasTextOrLyrics: Boolean,
 )
 
 private data class ClipStructureKey(
@@ -178,10 +182,12 @@ fun EditorShellScreen(
     metadataReader: MediaMetadataReader,
     lyricsGenerator: OfflineLyricsGenerator? = null,
     overlayBitmapCache: OverlayBitmapCache? = null,
+    fontRegistry: FontRegistry? = null,
     onNavigateBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val resolvedFontRegistry = fontRegistry ?: remember(context) { FontRegistry(context) }
     val recommendedModelTier = remember(context) {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val memInfo = ActivityManager.MemoryInfo()
@@ -199,6 +205,7 @@ fun EditorShellScreen(
             projectRepository = repository,
             metadataReader = metadataReader,
             lyricsGenerator = lyricsGenerator,
+            fontRegistry = resolvedFontRegistry,
             recommendedModelTier = recommendedModelTier,
         ),
     )
@@ -218,7 +225,20 @@ fun EditorShellScreen(
         mutableMapOf<Pair<String, String>, LiveEffectHolder>()
     }
     val liveOverlayTransformHolder = remember(projectId) { LiveOverlayTransformHolder() }
+    val liveTextTransformHolder = remember(projectId) { LiveTextTransformHolder() }
     val latestImageOverlays = rememberUpdatedState(uiState.project?.imageOverlays.orEmpty())
+    val latestTextOverlays = rememberUpdatedState(uiState.project?.textOverlays.orEmpty())
+    val latestLyricCues = rememberUpdatedState(
+        if (uiState.streamingLyricCues.isNotEmpty()) {
+            uiState.streamingLyricCues
+        } else {
+            uiState.project?.lyricCues.orEmpty()
+        },
+    )
+    var liveLyricStyleOverride by remember(projectId) { mutableStateOf<LyricStyleConfig?>(null) }
+    val latestLyricStyle = rememberUpdatedState(
+        liveLyricStyleOverride ?: uiState.project?.lyricStyle ?: LyricStyleConfig(),
+    )
 
     val isPlaying by previewController.isPlaying.collectAsStateWithLifecycle()
     val currentPositionUs by previewController.currentPositionUs.collectAsStateWithLifecycle()
@@ -229,14 +249,34 @@ fun EditorShellScreen(
     var showAdjustDrawer by remember { mutableStateOf(false) }
     var showEffectsDrawer by remember { mutableStateOf(false) }
     var showLyricsDrawer by remember { mutableStateOf(false) }
+    var showLyricStyleDrawer by remember { mutableStateOf(false) }
+    var showTextEditorDrawer by remember { mutableStateOf(false) }
+    var showTextSubDock by remember { mutableStateOf(false) }
     var showVolumeDrawer by remember { mutableStateOf(false) }
     var showOpacityDrawer by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
     var liveOverlayPreview by remember { mutableStateOf<ImageOverlay?>(null) }
+    var liveTextPreview by remember { mutableStateOf<TextOverlay?>(null) }
+    var pendingFontTargetTextId by remember { mutableStateOf<String?>(null) }
+    var pendingFontTargetLyrics by remember { mutableStateOf(false) }
     val displayedPositionUs = scrubPositionUs ?: currentPositionUs
 
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+
+    val pickFontLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.onImportCustomFont(
+                uri = uri,
+                applyToTextOverlayId = pendingFontTargetTextId,
+                applyToLyrics = pendingFontTargetLyrics,
+            )
+        }
+        pendingFontTargetTextId = null
+        pendingFontTargetLyrics = false
+    }
 
     val pickModelLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -339,8 +379,24 @@ fun EditorShellScreen(
         showAdjustDrawer = false
         showEffectsDrawer = false
         showLyricsDrawer = false
+        showLyricStyleDrawer = false
+        showTextEditorDrawer = false
         showVolumeDrawer = false
         showOpacityDrawer = false
+    }
+
+    fun launchFontPicker(targetTextId: String? = null, targetLyrics: Boolean = false) {
+        pendingFontTargetTextId = targetTextId
+        pendingFontTargetLyrics = targetLyrics
+        pickFontLauncher.launch(
+            arrayOf(
+                "font/ttf",
+                "font/otf",
+                "application/x-font-ttf",
+                "application/x-font-opentype",
+                "application/octet-stream",
+            ),
+        )
     }
 
     fun openAdjustDrawer() {
@@ -374,6 +430,28 @@ fun EditorShellScreen(
         showLyricsDrawer = true
     }
 
+    fun openLyricStyleDrawer() {
+        closeAllDrawers()
+        showLyricStyleDrawer = true
+    }
+
+    fun openAddTextAndEdit() {
+        val currentProject = uiState.project ?: return
+        if (currentProject.videoClips.isEmpty()) {
+            viewModel.showSnackbar("Tap + to add clips first")
+            return
+        }
+        val createdId = viewModel.onAddTextOverlay(displayedPositionUs) ?: return
+        closeAllDrawers()
+        showTextSubDock = false
+        showTextEditorDrawer = createdId.isNotEmpty()
+    }
+
+    fun openTextEditorForSelected() {
+        closeAllDrawers()
+        showTextEditorDrawer = true
+    }
+
     fun openVolumeDrawer() {
         closeAllDrawers()
         showVolumeDrawer = true
@@ -399,6 +477,7 @@ fun EditorShellScreen(
             preset = uiState.exportPreset,
             compiler = compositionCompiler,
             overlayBitmapCache = resolvedOverlayCache,
+            fontRegistry = resolvedFontRegistry,
         )
     }
 
@@ -415,9 +494,12 @@ fun EditorShellScreen(
     val selectedImageOverlay = remember(project?.imageOverlays, uiState.selectedImageOverlayId) {
         project?.imageOverlays?.firstOrNull { it.id == uiState.selectedImageOverlayId }
     }
+    val selectedTextOverlay = remember(project?.textOverlays, uiState.selectedTextOverlayId) {
+        project?.textOverlays?.firstOrNull { it.id == uiState.selectedTextOverlayId }
+    }
 
     // Close contextual drawers cleanly when selection disappears or changes type
-    LaunchedEffect(uiState.selection, selectedClip, selectedAudioClip, selectedImageOverlay) {
+    LaunchedEffect(uiState.selection, selectedClip, selectedAudioClip, selectedImageOverlay, selectedTextOverlay) {
         if (selectedClip == null) {
             showAdjustDrawer = false
             showEffectsDrawer = false
@@ -429,6 +511,11 @@ fun EditorShellScreen(
             showOpacityDrawer = false
             liveOverlayPreview = null
             liveOverlayTransformHolder.setOverride(null)
+        }
+        if (selectedTextOverlay == null) {
+            showTextEditorDrawer = false
+            liveTextPreview = null
+            liveTextTransformHolder.setOverride(null)
         }
     }
 
@@ -464,11 +551,16 @@ fun EditorShellScreen(
 
     // Recompile Media3 Composition only when structure/trim/ratio/audio/overlay-timing changes
     // (NOT on color slider, effect intensity, or live overlay drag/pinch/rotate/opacity edits)
+    val hasTextOrLyrics = project?.textOverlays?.isNotEmpty() == true ||
+        project?.lyricCues?.isNotEmpty() == true ||
+        uiState.streamingLyricCues.isNotEmpty()
+
     val compositionStructureKey = remember(
         project?.aspectRatio,
         project?.videoClips,
         project?.audioClips,
         project?.imageOverlays,
+        hasTextOrLyrics,
     ) {
         project?.let { p ->
             CompositionStructureKey(
@@ -503,6 +595,7 @@ fun EditorShellScreen(
                         zIndex = overlay.zIndex,
                     )
                 },
+                hasTextOrLyrics = hasTextOrLyrics,
             )
         }
     }
@@ -530,9 +623,15 @@ fun EditorShellScreen(
                     liveEffectHolders[clipId to effectId]?.provider()
                 },
                 overlayBitmapCache = resolvedOverlayCache,
+                fontRegistry = resolvedFontRegistry,
                 liveImageOverlaysProvider = {
                     liveOverlayTransformHolder.applyTo(latestImageOverlays.value)
                 },
+                liveTextOverlaysProvider = {
+                    liveTextTransformHolder.applyTo(latestTextOverlays.value)
+                },
+                liveLyricCuesProvider = { latestLyricCues.value },
+                liveLyricStyleProvider = { latestLyricStyle.value },
             )
             previewController.setComposition(
                 composition = composition,
@@ -609,20 +708,18 @@ fun EditorShellScreen(
                 onExportClick = ::openExportAndStart,
             )
 
-            val visibleLyricCues = if (uiState.streamingLyricCues.isNotEmpty()) {
-                uiState.streamingLyricCues
-            } else {
-                project?.lyricCues.orEmpty()
-            }
-            val activeLyricCue = remember(visibleLyricCues, displayedPositionUs) {
-                visibleLyricCues.firstOrNull { cue ->
-                    displayedPositionUs in cue.startUs..cue.endUs
-                }
-            }
-
             val activeOverlayForTransform = remember(selectedImageOverlay, liveOverlayPreview, displayedPositionUs) {
                 val base = liveOverlayPreview?.takeIf { it.id == selectedImageOverlay?.id }
                     ?: selectedImageOverlay
+                if (base != null && displayedPositionUs in base.startUs until base.endUs) {
+                    base
+                } else {
+                    null
+                }
+            }
+            val activeTextForTransform = remember(selectedTextOverlay, liveTextPreview, displayedPositionUs) {
+                val base = liveTextPreview?.takeIf { it.id == selectedTextOverlay?.id }
+                    ?: selectedTextOverlay
                 if (base != null && displayedPositionUs in base.startUs until base.endUs) {
                     base
                 } else {
@@ -641,14 +738,14 @@ fun EditorShellScreen(
             }
 
             // 2. Preview Viewport (weight 1f) — SURFACE_TYPE_SURFACE_VIEW required by CompositionPlayer
+            // Lyrics & styled text are now rendered by Media3 OverlayEffect directly on the GPU surface.
             EditorPreviewViewport(
                 aspectRatio = currentRatio,
                 hasClips = hasClips,
                 previewController = previewController,
-                activeLyricCue = activeLyricCue,
-                currentPositionUs = displayedPositionUs,
                 selectedActiveOverlay = activeOverlayForTransform,
                 selectedOverlayAspectRatio = activeOverlayAspectRatio,
+                selectedActiveText = activeTextForTransform,
                 onOverlayTransformChange = { updated ->
                     liveOverlayPreview = updated
                     liveOverlayTransformHolder.setOverride(updated)
@@ -665,6 +762,16 @@ fun EditorShellScreen(
                         opacity = updated.opacity,
                     )
                 },
+                onTextTransformChange = { updated ->
+                    liveTextPreview = updated
+                    liveTextTransformHolder.setOverride(updated)
+                },
+                onTextTransformCommit = { updated ->
+                    liveTextPreview = null
+                    liveTextTransformHolder.setOverride(null)
+                    viewModel.onUpdateTextOverlay(updated)
+                },
+                onTextDoubleTap = ::openTextEditorForSelected,
                 onEmptyTap = ::launchVideoPicker,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -760,6 +867,53 @@ fun EditorShellScreen(
                     )
                 }
 
+                showTextEditorDrawer && selectedTextOverlay != null -> {
+                    TextEditorDrawer(
+                        overlay = liveTextPreview?.takeIf { it.id == selectedTextOverlay.id } ?: selectedTextOverlay,
+                        availableFonts = uiState.availableFonts,
+                        onLiveChange = { updated ->
+                            liveTextPreview = updated
+                            liveTextTransformHolder.setOverride(updated)
+                        },
+                        onCommit = { updated ->
+                            liveTextPreview = null
+                            liveTextTransformHolder.setOverride(null)
+                            viewModel.onUpdateTextOverlay(updated)
+                        },
+                        onImportFontClick = {
+                            launchFontPicker(targetTextId = selectedTextOverlay.id)
+                        },
+                        onDelete = {
+                            showTextEditorDrawer = false
+                            liveTextPreview = null
+                            liveTextTransformHolder.setOverride(null)
+                            viewModel.onDeleteTextOverlay(selectedTextOverlay.id)
+                        },
+                        onDismiss = { showTextEditorDrawer = false },
+                    )
+                }
+
+                showLyricStyleDrawer -> {
+                    LyricStyleDrawer(
+                        currentStyle = liveLyricStyleOverride ?: project?.lyricStyle ?: LyricStyleConfig(),
+                        availableFonts = uiState.availableFonts,
+                        onLiveChange = { style ->
+                            liveLyricStyleOverride = style
+                        },
+                        onCommit = { style ->
+                            liveLyricStyleOverride = null
+                            viewModel.onUpdateLyricStyle(style)
+                        },
+                        onImportFontClick = {
+                            launchFontPicker(targetLyrics = true)
+                        },
+                        onDismiss = {
+                            liveLyricStyleOverride = null
+                            showLyricStyleDrawer = false
+                        },
+                    )
+                }
+
                 showVolumeDrawer && selectedClip != null -> {
                     LayerValueDrawer(
                         title = "Clip Volume",
@@ -820,6 +974,8 @@ fun EditorShellScreen(
                         clips = project?.videoClips.orEmpty(),
                         audioClips = project?.audioClips.orEmpty(),
                         imageOverlays = project?.imageOverlays.orEmpty(),
+                        textOverlays = project?.textOverlays.orEmpty(),
+                        lyricCues = project?.lyricCues.orEmpty(),
                         selection = uiState.selection,
                         currentPositionUs = currentPositionUs,
                         totalDurationUs = totalDurationUs,
@@ -832,12 +988,19 @@ fun EditorShellScreen(
                         onSelectClip = viewModel::onSelectClip,
                         onSelectAudioClip = viewModel::onSelectAudioClip,
                         onSelectImageOverlay = viewModel::onSelectImageOverlay,
+                        onSelectTextOverlay = viewModel::onSelectTextOverlay,
+                        onLyricCueClick = { cue ->
+                            previewController.seekToUs(cue.startUs)
+                            openLyricsDrawer()
+                        },
                         onClearSelection = viewModel::onClearSelection,
                         onTrimClip = viewModel::onTrimClip,
                         onMoveAudioClip = viewModel::onMoveAudioClip,
                         onTrimAudioClip = viewModel::onTrimAudioClip,
                         onMoveImageOverlay = viewModel::onMoveImageOverlay,
                         onTrimImageOverlay = viewModel::onTrimImageOverlay,
+                        onMoveTextOverlay = viewModel::onMoveTextOverlay,
+                        onTrimTextOverlay = viewModel::onTrimTextOverlay,
                         onAddClipClick = ::launchVideoPicker,
                         onAddAudioClick = ::launchAudioPicker,
                     )
@@ -851,17 +1014,26 @@ fun EditorShellScreen(
 
                     EditorToolDock(
                         selection = uiState.selection,
+                        showTextSubDock = showTextSubDock,
                         aspectRatio = currentRatio,
                         canBringOverlayForward = overlayIndex in 0 until (overlayCount - 1),
                         canSendOverlayBack = overlayIndex > 0,
-                        onBackClick = viewModel::onClearSelection,
+                        onBackClick = {
+                            if (showTextSubDock && uiState.selection == TimelineSelection.None) {
+                                showTextSubDock = false
+                            } else {
+                                viewModel.onClearSelection()
+                            }
+                        },
                         onEditClick = { viewModel.onSelectClipAtPosition(displayedPositionUs) },
+                        onEditTextClick = ::openTextEditorForSelected,
                         onSplitClick = { viewModel.onSplitAtPosition(displayedPositionUs) },
                         onDeleteClick = {
                             when (val sel = uiState.selection) {
                                 is TimelineSelection.VideoClipSelection -> viewModel.onDeleteSelectedClip()
                                 is TimelineSelection.AudioClipSelection -> viewModel.onDeleteAudioClip(sel.clipId)
                                 is TimelineSelection.ImageOverlaySelection -> viewModel.onDeleteImageOverlay(sel.overlayId)
+                                is TimelineSelection.TextOverlaySelection -> viewModel.onDeleteTextOverlay(sel.overlayId)
                                 TimelineSelection.None -> Unit
                             }
                         },
@@ -889,11 +1061,26 @@ fun EditorShellScreen(
                                 )
                             }
                         },
+                        onTextResetClick = {
+                            selectedTextOverlay?.let {
+                                viewModel.onUpdateTextOverlay(
+                                    it.copy(
+                                        xNorm = 0.5f,
+                                        yNorm = 0.45f,
+                                        scale = 1f,
+                                        rotationDegrees = 0f,
+                                    ),
+                                )
+                            }
+                        },
                         onAudioClick = ::launchAudioPicker,
                         onOverlayClick = ::launchImageOverlayPicker,
                         onAdjustClick = ::openAdjustDrawer,
                         onEffectsClick = ::openEffectsDrawer,
-                        onTextClick = ::openLyricsDrawer,
+                        onTextClick = { showTextSubDock = true },
+                        onAddTextClick = ::openAddTextAndEdit,
+                        onAutoLyricsClick = ::openLyricsDrawer,
+                        onLyricStyleClick = ::openLyricStyleDrawer,
                         onRatioClick = viewModel::onCycleAspectRatio,
                     )
                 }
@@ -913,6 +1100,7 @@ fun EditorShellScreen(
                     preset = uiState.exportPreset,
                     compiler = compositionCompiler,
                     overlayBitmapCache = resolvedOverlayCache,
+                    fontRegistry = resolvedFontRegistry,
                 )
             },
             onCancelExport = exportManager::cancel,
@@ -1014,12 +1202,14 @@ private fun EditorPreviewViewport(
     aspectRatio: AspectRatio,
     hasClips: Boolean,
     previewController: PreviewController,
-    activeLyricCue: LyricCue?,
-    currentPositionUs: Long,
     selectedActiveOverlay: ImageOverlay?,
     selectedOverlayAspectRatio: Float,
+    selectedActiveText: TextOverlay?,
     onOverlayTransformChange: (ImageOverlay) -> Unit,
     onOverlayTransformCommit: (ImageOverlay) -> Unit,
+    onTextTransformChange: (TextOverlay) -> Unit,
+    onTextTransformCommit: (TextOverlay) -> Unit,
+    onTextDoubleTap: () -> Unit,
     onEmptyTap: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1049,9 +1239,10 @@ private fun EditorPreviewViewport(
                     modifier = Modifier.fillMaxSize(),
                 )
 
+                val canvasWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                val canvasHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+
                 if (selectedActiveOverlay != null) {
-                    val canvasWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-                    val canvasHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
                     val latestOverlay by rememberUpdatedState(selectedActiveOverlay)
                     val latestOnChange by rememberUpdatedState(onOverlayTransformChange)
                     val latestOnCommit by rememberUpdatedState(onOverlayTransformCommit)
@@ -1123,16 +1314,78 @@ private fun EditorPreviewViewport(
                                 ),
                         )
                     }
-                }
+                } else if (selectedActiveText != null) {
+                    val latestText by rememberUpdatedState(selectedActiveText)
+                    val latestOnTextChange by rememberUpdatedState(onTextTransformChange)
+                    val latestOnTextCommit by rememberUpdatedState(onTextTransformCommit)
+                    val latestOnDoubleTap by rememberUpdatedState(onTextDoubleTap)
 
-                if (activeLyricCue != null) {
-                    LiveLyricOverlay(
-                        cue = activeLyricCue,
-                        currentPositionUs = currentPositionUs,
+                    val boxWidthPx = (canvasWidthPx * 0.72f * selectedActiveText.scale).coerceIn(60f, canvasWidthPx * 1.4f)
+                    val boxHeightPx = (canvasHeightPx * 0.14f * selectedActiveText.scale).coerceIn(36f, canvasHeightPx * 0.7f)
+                    val centerXPx = selectedActiveText.xNorm * canvasWidthPx
+                    val centerYPx = selectedActiveText.yNorm * canvasHeightPx
+                    val boxWidthDp = with(density) { boxWidthPx.toDp() }
+                    val boxHeightDp = with(density) { boxHeightPx.toDp() }
+
+                    Box(
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(horizontal = 12.dp, vertical = 16.dp),
-                    )
+                            .fillMaxSize()
+                            .pointerInput(selectedActiveText.id) {
+                                detectTapGestures(onDoubleTap = { latestOnDoubleTap() })
+                            }
+                            .pointerInput(selectedActiveText.id) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false)
+                                    var current = latestText
+                                    var mutated = false
+                                    do {
+                                        val event = awaitPointerEvent()
+                                        val pressed = event.changes.any { it.pressed }
+                                        if (pressed) {
+                                            val pan = event.calculatePan()
+                                            val zoom = event.calculateZoom()
+                                            val rotation = event.calculateRotation()
+                                            if (pan.x != 0f || pan.y != 0f || zoom != 1f || rotation != 0f) {
+                                                mutated = true
+                                                current = current.copy(
+                                                    xNorm = (current.xNorm + pan.x / canvasWidthPx).coerceIn(0f, 1f),
+                                                    yNorm = (current.yNorm + pan.y / canvasHeightPx).coerceIn(0f, 1f),
+                                                    scale = (current.scale * zoom).coerceIn(
+                                                        TimelineOperations.MIN_OVERLAY_SCALE,
+                                                        TimelineOperations.MAX_OVERLAY_SCALE,
+                                                    ),
+                                                    rotationDegrees = current.rotationDegrees + rotation,
+                                                )
+                                                latestOnTextChange(current)
+                                                event.changes.forEach { it.consume() }
+                                            }
+                                        }
+                                    } while (pressed)
+                                    if (mutated) {
+                                        latestOnTextCommit(current)
+                                    }
+                                }
+                            },
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .offset {
+                                    IntOffset(
+                                        x = (centerXPx - boxWidthPx / 2f).roundToInt(),
+                                        y = (centerYPx - boxHeightPx / 2f).roundToInt(),
+                                    )
+                                }
+                                .size(width = boxWidthDp, height = boxHeightDp)
+                                .graphicsLayer {
+                                    rotationZ = selectedActiveText.rotationDegrees
+                                }
+                                .border(
+                                    width = 1.5.dp,
+                                    color = Color(0xFFFFA94D),
+                                    shape = RoundedCornerShape(6.dp),
+                                ),
+                        )
+                    }
                 }
             } else {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1158,60 +1411,6 @@ private fun EditorPreviewViewport(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun LiveLyricOverlay(
-    cue: LyricCue,
-    currentPositionUs: Long,
-    modifier: Modifier = Modifier,
-) {
-    val annotated = remember(cue, currentPositionUs) {
-        buildAnnotatedString {
-            if (cue.words.isEmpty()) {
-                append(cue.text)
-            } else {
-                cue.words.forEachIndexed { index, word ->
-                    if (index > 0) append(' ')
-                    val isActive = currentPositionUs in word.startUs..word.endUs
-                    if (isActive) {
-                        withStyle(
-                            SpanStyle(
-                                color = EditorAccent,
-                                fontWeight = FontWeight.ExtraBold,
-                            ),
-                        ) {
-                            append(word.text)
-                        }
-                    } else {
-                        withStyle(
-                            SpanStyle(
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                            ),
-                        ) {
-                            append(word.text)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    Box(
-        modifier = modifier
-            .background(Color.Black.copy(alpha = 0.62f), RoundedCornerShape(8.dp))
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = annotated,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color.White,
-            textAlign = TextAlign.Center,
-        )
     }
 }
 
@@ -1280,11 +1479,13 @@ private fun EditorTransportBar(
 @Composable
 private fun EditorToolDock(
     selection: TimelineSelection,
+    showTextSubDock: Boolean,
     aspectRatio: AspectRatio,
     canBringOverlayForward: Boolean,
     canSendOverlayBack: Boolean,
     onBackClick: () -> Unit,
     onEditClick: () -> Unit,
+    onEditTextClick: () -> Unit,
     onSplitClick: () -> Unit,
     onDeleteClick: () -> Unit,
     onVolumeClick: () -> Unit,
@@ -1292,11 +1493,15 @@ private fun EditorToolDock(
     onOverlayForwardClick: () -> Unit,
     onOverlayBackClick: () -> Unit,
     onOverlayResetClick: () -> Unit,
+    onTextResetClick: () -> Unit,
     onAudioClick: () -> Unit,
     onOverlayClick: () -> Unit,
     onAdjustClick: () -> Unit,
     onEffectsClick: () -> Unit,
     onTextClick: () -> Unit,
+    onAddTextClick: () -> Unit,
+    onAutoLyricsClick: () -> Unit,
+    onLyricStyleClick: () -> Unit,
     onRatioClick: () -> Unit,
 ) {
     Row(
@@ -1399,19 +1604,66 @@ private fun EditorToolDock(
                 )
             }
 
-            TimelineSelection.None -> {
-                DockToolItem(icon = Icons.Rounded.ContentCut, label = "Edit", onClick = onEditClick)
-                DockToolItem(icon = Icons.Rounded.MusicNote, label = "Audio", onClick = onAudioClick)
-                DockToolItem(icon = Icons.Rounded.Image, label = "Overlay", onClick = onOverlayClick)
-                DockToolItem(icon = Icons.Rounded.TextFields, label = "Text", onClick = onTextClick)
-                DockToolItem(icon = Icons.Rounded.AutoAwesome, label = "Effects", onClick = onEffectsClick)
-                DockToolItem(icon = Icons.Rounded.Tune, label = "Adjust", onClick = onAdjustClick)
+            is TimelineSelection.TextOverlaySelection -> {
                 DockToolItem(
-                    icon = Icons.Rounded.AspectRatio,
-                    label = "${aspectRatio.widthRatio}:${aspectRatio.heightRatio}",
-                    tint = EditorAccent,
-                    onClick = onRatioClick,
+                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    label = "Back",
+                    onClick = onBackClick,
                 )
+                DockToolItem(
+                    icon = Icons.Rounded.Edit,
+                    label = "Edit",
+                    onClick = onEditTextClick,
+                )
+                DockToolItem(
+                    icon = Icons.Rounded.Refresh,
+                    label = "Reset",
+                    onClick = onTextResetClick,
+                )
+                DockToolItem(
+                    icon = Icons.Rounded.DeleteOutline,
+                    label = "Delete",
+                    tint = EditorDanger,
+                    onClick = onDeleteClick,
+                )
+            }
+
+            TimelineSelection.None -> {
+                if (showTextSubDock) {
+                    DockToolItem(
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        label = "Back",
+                        onClick = onBackClick,
+                    )
+                    DockToolItem(
+                        icon = Icons.Rounded.TextFields,
+                        label = "Add Text",
+                        onClick = onAddTextClick,
+                    )
+                    DockToolItem(
+                        icon = Icons.Rounded.Subtitles,
+                        label = "Auto Lyrics",
+                        onClick = onAutoLyricsClick,
+                    )
+                    DockToolItem(
+                        icon = Icons.Rounded.Style,
+                        label = "Lyric Style",
+                        onClick = onLyricStyleClick,
+                    )
+                } else {
+                    DockToolItem(icon = Icons.Rounded.ContentCut, label = "Edit", onClick = onEditClick)
+                    DockToolItem(icon = Icons.Rounded.MusicNote, label = "Audio", onClick = onAudioClick)
+                    DockToolItem(icon = Icons.Rounded.Image, label = "Overlay", onClick = onOverlayClick)
+                    DockToolItem(icon = Icons.Rounded.TextFields, label = "Text", onClick = onTextClick)
+                    DockToolItem(icon = Icons.Rounded.AutoAwesome, label = "Effects", onClick = onEffectsClick)
+                    DockToolItem(icon = Icons.Rounded.Tune, label = "Adjust", onClick = onAdjustClick)
+                    DockToolItem(
+                        icon = Icons.Rounded.AspectRatio,
+                        label = "${aspectRatio.widthRatio}:${aspectRatio.heightRatio}",
+                        tint = EditorAccent,
+                        onClick = onRatioClick,
+                    )
+                }
             }
         }
     }
