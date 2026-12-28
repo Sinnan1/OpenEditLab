@@ -1,10 +1,30 @@
 package com.yourorg.appname.core.lyrics
 
+import com.yourorg.appname.core.model.AspectRatio
+import com.yourorg.appname.core.model.AudioClip
+import com.yourorg.appname.core.model.Project
+import com.yourorg.appname.core.model.VideoClip
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AudioMixBufferTest {
+
+    @Test
+    fun transcriptionUsesAudioEndOnlyWhenThereIsNoVideo() {
+        val song = AudioClip("s", "song", 20_000_000, timelineStartUs = 2_000_000, trimStartUs = 5_000_000)
+        val draft = Project(id = "p", name = "test", aspectRatio = AspectRatio.SQUARE_1_1,
+            createdAtEpochMs = 0, updatedAtEpochMs = 0, audioClips = listOf(song))
+        val music = AudioTranscriptionSource.MUSIC_TRACKS_ONLY
+        assertEquals(17_000_000L, draft.transcriptionDurationUs(music))
+        val project = draft.copy(videoClips = listOf(VideoClip("v", "video", 10_000_000)))
+        assertEquals(10_000_000L, project.transcriptionDurationUs(music))
+        val outside = project.copy(audioClips = listOf(song.copy(timelineStartUs = 10_000_000)))
+        val muted = project.copy(audioClips = listOf(song.copy(volume = 0f)))
+        assertTrue(runCatching { outside.transcriptionDurationUs(music) }.exceptionOrNull()?.message.orEmpty().contains("Move"))
+        assertTrue(runCatching { muted.transcriptionDurationUs(music) }.exceptionOrNull()?.message.orEmpty().contains("muted"))
+        assertEquals(10_000_000L, muted.transcriptionDurationUs(AudioTranscriptionSource.TIMELINE_MIX))
+    }
 
     @Test
     fun mixesOffsetScaledAudioAndClipsToVideoDurationWithHardClamp() {

@@ -1,5 +1,6 @@
 package com.yourorg.appname.core.lyrics
 
+import com.yourorg.appname.core.model.Project
 import kotlin.math.abs
 
 /** Which audio layers feed offline Auto-Lyrics transcription. */
@@ -8,6 +9,21 @@ enum class AudioTranscriptionSource(val shortLabel: String) {
     MUSIC_TRACKS_ONLY("Music"),
     VIDEO_ONLY("Video"),
 }
+
+/** Use the edited video range when present. Audio-only drafts have no video duration. */
+internal fun Project.transcriptionDurationUs(source: AudioTranscriptionSource): Long {
+    val videoEnd = totalDurationUs
+    if (source == AudioTranscriptionSource.MUSIC_TRACKS_ONLY) {
+        check(audioClips.isNotEmpty()) { "Add an audio track or choose Video." }
+        val overlapping = audioClips.filter { it.trimmedDurationUs > 0 && (videoEnd == 0L || it.timelineStartUs < videoEnd) }
+        check(overlapping.isNotEmpty()) { "Move the audio track left so it starts before the video ends." }
+        check(overlapping.any { it.volume > 0f }) { "The music track is muted. Raise its volume first." }
+    }
+    if (videoEnd > 0L) return videoEnd
+    check(source != AudioTranscriptionSource.VIDEO_ONLY) { "No video audio. Choose Music instead." }
+    return audioClips.maxOfOrNull { it.timelineEndUs } ?: 0L
+}
+
 
 /** Pre-decoded mono 16kHz float track positioned on the timeline for pure mixing tests. */
 data class PreDecodedTrack(

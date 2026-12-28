@@ -428,8 +428,8 @@ class OfflineLyricsGenerator(
         modelFileOverride: File?,
         onProgress: (LyricsGenerationProgress) -> Unit,
     ): PreparedAudio {
-        if (project.videoClips.isEmpty()) {
-            error("Add at least one video clip before generating lyrics")
+        if (project.videoClips.isEmpty() && project.audioClips.isEmpty()) {
+            error("Add a video or audio track before generating lyrics")
         }
         val modelFile = modelFileOverride ?: activeModelProvider?.invoke() ?: modelManager.getActiveModelFile()
             ?: error("Whisper model is not installed yet")
@@ -444,7 +444,11 @@ class OfflineLyricsGenerator(
         val samples = extracted.samples
         if (samples.isEmpty() || extracted.peakAmplitude < AudioMixBuffer.MIN_AUDIBLE_PEAK_AMPLITUDE) {
             Log.d(TAG, "Failing fast on silent timeline audio (peak=${extracted.peakAmplitude})")
-            error("Timeline audio is silent")
+            error(when (audioSource) {
+                AudioTranscriptionSource.MUSIC_TRACKS_ONLY -> "No sound in this song section. Use Song Part to choose another."
+                AudioTranscriptionSource.VIDEO_ONLY -> "Video audio is silent. Choose Music for the imported track."
+                AudioTranscriptionSource.TIMELINE_MIX -> "Timeline audio is silent. Check track volumes."
+            })
         }
         coroutineContext.ensureActive()
 

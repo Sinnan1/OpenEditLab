@@ -499,6 +499,31 @@ class EditorViewModelTest {
     }
 
     @Test
+    fun songAtEndOfVideoStartsInsideTimelineAndLyricsFollowTheTrack() = runTest {
+        val repo = createSeededRepo(emptyProject())
+        val reader = FakeMediaMetadataReader(
+            mapOf("video" to VideoClipMetadata(10_000_000L, 1080, 1920, 0, true)),
+            audioMap = mapOf("song" to AudioClipMetadata(20_000_000L, "song.mp3")),
+        )
+        val vm = EditorViewModel("proj-1", repo, reader)
+        advanceUntilIdle()
+        vm.onImportVideoUris(listOf("video"))
+        advanceUntilIdle()
+        vm.onImportAudioUri("song", insertPositionUs = 10_000_000L)
+        advanceUntilIdle()
+        val song = vm.uiState.value.project!!.audioClips.single()
+        assertEquals(0L, song.timelineStartUs)
+        assertEquals(AudioTranscriptionSource.MUSIC_TRACKS_ONLY, vm.uiState.value.selectedAudioSource)
+        vm.onDeleteAudioClip(song.id)
+        assertEquals(AudioTranscriptionSource.TIMELINE_MIX, vm.uiState.value.selectedAudioSource)
+        vm.onUndo()
+        assertEquals(AudioTranscriptionSource.MUSIC_TRACKS_ONLY, vm.uiState.value.selectedAudioSource)
+        vm.onSelectAudioSource(AudioTranscriptionSource.TIMELINE_MIX)
+        vm.onCycleAspectRatio()
+        assertEquals(AudioTranscriptionSource.TIMELINE_MIX, vm.uiState.value.selectedAudioSource)
+    }
+
+    @Test
     fun audioLayerImportMoveTrimVolumeDeleteAndUndo() = runTest {
         val repo = createSeededRepo(emptyProject())
         val metadataReader = FakeMediaMetadataReader(
@@ -686,6 +711,7 @@ class EditorViewModelTest {
         viewModel.onImportAudioUri("file:///song.m4a", displayName = "Song", insertPositionUs = 0L)
         advanceUntilIdle()
         assertTrue(viewModel.uiState.value.musicModeEnabled)
+        assertEquals(AudioTranscriptionSource.MUSIC_TRACKS_ONLY, viewModel.uiState.value.selectedAudioSource)
 
         val audioId = viewModel.uiState.value.selectedAudioClipId!!
         // Slip 285.1s song under 11.6s video to start at 00:16

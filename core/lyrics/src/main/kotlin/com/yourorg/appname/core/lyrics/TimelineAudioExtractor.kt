@@ -20,7 +20,7 @@ import kotlin.coroutines.coroutineContext
 
 /**
  * Decodes and mixes the edited timeline audio (main video clips + layered [Project.audioClips])
- * directly into a 16kHz mono float buffer strictly bounded to [Project.totalDurationUs].
+ * into a 16kHz mono buffer bounded to the video, or the audio tracks for audio-only drafts.
  */
 open class TimelineAudioExtractor(
     private val context: Context,
@@ -38,8 +38,8 @@ open class TimelineAudioExtractor(
         onProgress: (Float) -> Unit = {},
     ): ExtractedAudioResult = withContext(ioDispatcher) {
         val startedMs = SystemClock.elapsedRealtime()
-        val totalDurationUs = project.totalDurationUs
-        if (project.videoClips.isEmpty() || totalDurationUs <= 0L) {
+        val totalDurationUs = project.transcriptionDurationUs(source)
+        if (totalDurationUs <= 0L) {
             return@withContext ExtractedAudioResult(
                 samples = FloatArray(0),
                 peakAmplitude = 0f,
@@ -96,10 +96,18 @@ open class TimelineAudioExtractor(
 
         // 2. Mix layered AudioClips (bounded strictly to totalDurationUs, scaled by clip.volume)
         if (includeAudioLayers) {
+            var decodedTracks = 0
+            var failedTracks = 0
+            val musicOnly = source == AudioTranscriptionSource.MUSIC_TRACKS_ONLY
+            // Keep relative levels, but don't feed Whisper a nearly silent playback mix.
+            val maxGain = if (musicOnly) project.audioClips
+                .filter { it.timelineStartUs < totalDurationUs && it.trimmedDurationUs > 0 }
+                .maxOf { it.volume } else 1f
             for (audioClip in project.audioClips) {
+                val gain = audioClip.volume / maxGain
                 coroutineContext.ensureActive()
                 if (
-                    audioClip.volume > AudioMixBuffer.MIN_AUDIBLE_GAIN &&
+                    gain > AudioMixBuffer.MIN_AUDIBLE_GAIN &&
                     audioClip.timelineStartUs < totalDurationUs
                 ) {
                     val remainingUs = (totalDurationUs - audioClip.timelineStartUs).coerceAtLeast(0L)
@@ -116,18 +124,25 @@ open class TimelineAudioExtractor(
                                 expectedSamples = expectedSamples,
                             )
                         }.onFailure { err ->
-                            Log.w(TAG, "Failed decoding audio layer (${audioClip.sourceUri}): ${err.message}")
+                            coroutineContext.ensureActive()
+                            Log.w(TAG, "Failed decoding audio layer: ${err.message}")
                         }.getOrNull()
 
                         if (decoded != null && decoded.isNotEmpty()) {
+                            decodedTracks++
                             audioNonSilentSamples += AudioMixBuffer.countNonSilentSamples(decoded)
                             val startSample = AudioResampler.expectedSamplesForDurationUs(audioClip.timelineStartUs)
-                            mixBuffer.mixIn(decoded, startSample = startSample, gain = audioClip.volume)
+                            mixBuffer.mixIn(decoded, startSample = startSample, gain = gain)
+                        } else {
+                            failedTracks++
                         }
                     }
                 }
                 completedWork++
                 onProgress(completedWork.toFloat() / safeTotalWork.toFloat())
+            }
+            if (failedTracks > 0 && decodedTracks == 0 && videoNonSilentSamples == 0) {
+                error("Could not read the audio file. Reimport it or try MP3 or M4A.")
             }
         }
 
@@ -346,7 +361,7 @@ open class TimelineAudioExtractor(
                 }
             }
 
-            outputSamples
+            if (writeOffset == 0) FloatArray(0) else outputSamples
         } finally {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }

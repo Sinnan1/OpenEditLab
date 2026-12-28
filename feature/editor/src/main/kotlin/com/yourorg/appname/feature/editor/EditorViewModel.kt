@@ -124,6 +124,9 @@ class EditorViewModel(
                                 isLoading = false,
                                 project = loaded,
                                 musicModeEnabled = loaded.audioClips.isNotEmpty(),
+                                selectedAudioSource = if (loaded.audioClips.isNotEmpty()) {
+                                    AudioTranscriptionSource.MUSIC_TRACKS_ONLY
+                                } else AudioTranscriptionSource.TIMELINE_MIX,
                                 canUndo = undoRedoStack.canUndo,
                                 canRedo = undoRedoStack.canRedo,
                             )
@@ -387,18 +390,20 @@ class EditorViewModel(
             }
             val latestProject = _uiState.value.project ?: current
             val audioId = idGenerator()
+            // At playback end the playhead is outside the half-open video timeline.
+            val atEnd = latestProject.totalDurationUs > 0 && insertPositionUs >= latestProject.totalDurationUs
             val clip = AudioClip(
                 id = audioId,
                 sourceUri = uriString,
                 sourceDurationUs = metadata.durationUs,
-                timelineStartUs = insertPositionUs.coerceAtLeast(0L),
+                timelineStartUs = if (atEnd) 0L else insertPositionUs.coerceAtLeast(0L),
                 trimStartUs = 0L,
                 trimEndUs = metadata.durationUs,
                 volume = 1f,
                 displayName = displayName?.takeIf { it.isNotBlank() } ?: metadata.displayName,
             )
             val updated = TimelineOperations.addAudioClip(latestProject, clip)
-            _uiState.update { it.copy(musicModeEnabled = true) }
+            if (atEnd) showSnackbar("Added audio at the start because playback was at the end.")
             applyEdit(updated, selection = TimelineSelection.AudioClipSelection(audioId))
         }
     }
@@ -945,8 +950,8 @@ class EditorViewModel(
     ) {
         val generator = lyricsGenerator ?: return
         val currentProject = _uiState.value.project ?: return
-        if (currentProject.videoClips.isEmpty()) {
-            _uiState.update { it.copy(snackbarMessage = "Tap + to add clips first") }
+        if (currentProject.videoClips.isEmpty() && currentProject.audioClips.isEmpty()) {
+            _uiState.update { it.copy(snackbarMessage = "Add a video or audio track first") }
             return
         }
 
@@ -1295,7 +1300,7 @@ class EditorViewModel(
         val restored = undoRedoStack.undo() ?: return
         val nextSelection = validateSelection(_uiState.value.selection, restored)
         _uiState.update {
-            it.copy(
+            it.withAudioDefaults(restored).copy(
                 project = restored.copy(
                     name = it.project?.name ?: restored.name,
                     updatedAtEpochMs = clockEpochMs(),
@@ -1312,7 +1317,7 @@ class EditorViewModel(
         val restored = undoRedoStack.redo() ?: return
         val nextSelection = validateSelection(_uiState.value.selection, restored)
         _uiState.update {
-            it.copy(
+            it.withAudioDefaults(restored).copy(
                 project = restored.copy(
                     name = it.project?.name ?: restored.name,
                     updatedAtEpochMs = clockEpochMs(),
@@ -1388,6 +1393,18 @@ class EditorViewModel(
         super.onCleared()
     }
 
+    // Only change the default on the first/last music layer transition. Keep a
+    // deliberate Mix or Video selection during ordinary edits, including undo.
+    private fun EditorUiState.withAudioDefaults(next: Project): EditorUiState {
+        val hasMusic = next.audioClips.isNotEmpty()
+        if (hasMusic == (project?.audioClips?.isNotEmpty() == true)) return this
+        return copy(
+            musicModeEnabled = hasMusic,
+            selectedAudioSource = if (hasMusic) AudioTranscriptionSource.MUSIC_TRACKS_ONLY
+                else AudioTranscriptionSource.TIMELINE_MIX,
+        )
+    }
+
     private fun applyEdit(
         updatedProject: Project,
         selection: TimelineSelection,
@@ -1395,7 +1412,7 @@ class EditorViewModel(
         val timestamped = updatedProject.copy(updatedAtEpochMs = clockEpochMs())
         undoRedoStack.push(timestamped)
         _uiState.update {
-            it.copy(
+            it.withAudioDefaults(timestamped).copy(
                 project = timestamped,
                 selection = selection,
                 canUndo = undoRedoStack.canUndo,
