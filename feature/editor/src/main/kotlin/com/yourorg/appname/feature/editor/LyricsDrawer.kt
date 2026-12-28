@@ -1,0 +1,435 @@
+package com.yourorg.appname.feature.editor
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.yourorg.appname.core.model.LyricCue
+import java.util.Locale
+import kotlin.math.roundToInt
+
+private val LyricsDrawerBg = Color(0xFF101014)
+private val LyricsSurface = Color(0xFF1A1A22)
+private val LyricsBorder = Color(0xFF282832)
+private val LyricsAccent = Color(0xFF00D1FF)
+private val LyricsOnAccent = Color(0xFF061318)
+private val LyricsTextPrimary = Color(0xFFF4F4F7)
+private val LyricsTextMuted = Color(0xFF8A8A98)
+private val LyricsDanger = Color(0xFFFF5C5C)
+
+private data class LanguageOption(val code: String, val label: String)
+
+private val LANGUAGE_OPTIONS = listOf(
+    LanguageOption("auto", "Auto"),
+    LanguageOption("en", "English"),
+    LanguageOption("ur", "Urdu"),
+    LanguageOption("hi", "Hindi"),
+    LanguageOption("ar", "Arabic"),
+    LanguageOption("es", "Spanish"),
+)
+
+@Composable
+fun LyricsDrawer(
+    modelReadyName: String?,
+    selectedLanguageCode: String,
+    generationState: LyricGenerationState,
+    lyricCues: List<LyricCue>,
+    onSelectLanguage: (String) -> Unit,
+    onDownloadModel: () -> Unit,
+    onImportLocalModel: () -> Unit,
+    onGenerateLyrics: () -> Unit,
+    onCancel: () -> Unit,
+    onSeekToCue: (Long) -> Unit,
+    onEditCue: (cueId: String, newText: String) -> Unit,
+    onDeleteCue: (cueId: String) -> Unit,
+    onClearAll: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var cueToEdit by remember { mutableStateOf<LyricCue?>(null) }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(268.dp)
+            .background(LyricsDrawerBg)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        // Header row: Clear | Auto-Lyrics | Done
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            TextButton(
+                onClick = onClearAll,
+                enabled = lyricCues.isNotEmpty() && generationState !is LyricGenerationState.Transcribing,
+            ) {
+                Text(
+                    text = "Clear",
+                    color = if (lyricCues.isNotEmpty()) LyricsTextPrimary else LyricsTextMuted.copy(alpha = 0.4f),
+                    fontSize = 13.sp,
+                )
+            }
+
+            Text(
+                text = "Auto-Lyrics",
+                color = LyricsTextPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+
+            IconButton(onClick = onDismiss) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = "Done",
+                    tint = LyricsAccent,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        }
+
+        // Active progress banner (downloading / extracting / transcribing)
+        val isBusy = generationState is LyricGenerationState.DownloadingModel ||
+            generationState is LyricGenerationState.ExtractingAudio ||
+            generationState is LyricGenerationState.Transcribing
+
+        if (isBusy) {
+            val (stageLabel, progress) = when (generationState) {
+                is LyricGenerationState.DownloadingModel ->
+                    "Downloading Whisper Small..." to generationState.progress
+
+                is LyricGenerationState.ExtractingAudio ->
+                    "Extracting timeline audio..." to generationState.progress * 0.2f
+
+                is LyricGenerationState.Transcribing ->
+                    "Transcribing offline..." to (0.2f + generationState.progress * 0.8f)
+
+                else -> "" to 0f
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(stageLabel, color = LyricsTextPrimary, fontSize = 13.sp)
+                    Text(
+                        "${(progress * 100f).roundToInt()}%",
+                        color = LyricsAccent,
+                        fontSize = 13.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { progress.coerceIn(0f, 1f) },
+                    color = LyricsAccent,
+                    trackColor = LyricsBorder,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp),
+                )
+                OutlinedButton(
+                    onClick = onCancel,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Cancel", color = LyricsTextPrimary)
+                }
+            }
+            return@Column
+        }
+
+        if (generationState is LyricGenerationState.Error) {
+            Text(
+                text = generationState.message,
+                color = LyricsDanger,
+                fontSize = 12.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
+        }
+
+        if (modelReadyName == null) {
+            // Model setup card
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = LyricsSurface,
+                border = BorderStroke(1.dp, LyricsBorder),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "On-device Whisper model required for offline transcription",
+                        color = LyricsTextMuted,
+                        fontSize = 12.sp,
+                    )
+                    Button(
+                        onClick = onDownloadModel,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = LyricsAccent,
+                            contentColor = LyricsOnAccent,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Download Whisper Small (~190 MB)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    }
+                    OutlinedButton(
+                        onClick = onImportLocalModel,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderOpen,
+                            contentDescription = null,
+                            tint = LyricsTextPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Import Local .bin Model (Offline)", color = LyricsTextPrimary, fontSize = 13.sp)
+                    }
+                }
+            }
+        } else {
+            // Language chips
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                LANGUAGE_OPTIONS.forEach { option ->
+                    val selected = option.code == selectedLanguageCode
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSelectLanguage(option.code) },
+                        label = { Text(option.label, fontSize = 11.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = LyricsSurface,
+                            labelColor = LyricsTextMuted,
+                            selectedContainerColor = LyricsAccent.copy(alpha = 0.18f),
+                            selectedLabelColor = LyricsAccent,
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = selected,
+                            borderColor = LyricsBorder,
+                            selectedBorderColor = LyricsAccent,
+                        ),
+                    )
+                }
+            }
+
+            // Generate CTA
+            Button(
+                onClick = onGenerateLyrics,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = LyricsAccent,
+                    contentColor = LyricsOnAccent,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(40.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Generate Auto Lyrics", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            if (lyricCues.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Model ready: $modelReadyName",
+                        color = LyricsTextMuted,
+                        fontSize = 11.sp,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(lyricCues, key = { it.id }) { cue ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(LyricsSurface)
+                                .clickable { onSeekToCue(cue.startUs) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = formatLyricTimestamp(cue.startUs),
+                                color = LyricsAccent,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.width(42.dp),
+                            )
+                            Text(
+                                text = cue.text,
+                                color = LyricsTextPrimary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = { cueToEdit = cue },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = "Edit cue",
+                                    tint = LyricsTextMuted,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = { onDeleteCue(cue.id) },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Delete cue",
+                                    tint = LyricsDanger,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    cueToEdit?.let { cue ->
+        var text by remember(cue.id) { mutableStateOf(cue.text) }
+        AlertDialog(
+            onDismissRequest = { cueToEdit = null },
+            containerColor = LyricsSurface,
+            title = {
+                Text("Edit Lyric Line", color = LyricsTextPrimary, fontWeight = FontWeight.SemiBold)
+            },
+            text = {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = LyricsAccent,
+                        unfocusedBorderColor = LyricsBorder,
+                        focusedTextColor = LyricsTextPrimary,
+                        unfocusedTextColor = LyricsTextPrimary,
+                        cursorColor = LyricsAccent,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onEditCue(cue.id, text)
+                        cueToEdit = null
+                    },
+                    enabled = text.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = LyricsAccent,
+                        contentColor = LyricsOnAccent,
+                    ),
+                ) {
+                    Text("Save", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { cueToEdit = null }) {
+                    Text("Cancel", color = LyricsTextMuted)
+                }
+            },
+        )
+    }
+}
+
+private fun formatLyricTimestamp(timeUs: Long): String {
+    val totalSeconds = (timeUs / 1_000_000L).coerceAtLeast(0L)
+    val minutes = totalSeconds / 60L
+    val seconds = totalSeconds % 60L
+    return String.format(Locale.US, "%02d:%02d", minutes, seconds)
+}

@@ -169,4 +169,44 @@ class TimelineOperationsTest {
         assertTrue(cleared.videoClips.single().effects.isEmpty())
         assertEquals(cleared, TimelineOperations.clearClipEffects(cleared, "c1"))
     }
+
+    @Test
+    fun setUpdateDeleteAndClearLyricCues() {
+        val project = baseProject()
+        val cue1 = LyricCue(id = "l1", text = "Hello", startUs = 0L, endUs = 1_500_000L)
+        val cue2 = LyricCue(id = "l2", text = "World", startUs = 1_500_000L, endUs = 3_000_000L)
+
+        val withCues = TimelineOperations.setLyricCues(project, listOf(cue1, cue2))
+        assertEquals(listOf(cue1, cue2), withCues.lyricCues)
+        assertEquals(withCues, TimelineOperations.setLyricCues(withCues, listOf(cue1, cue2)))
+
+        val updated = TimelineOperations.updateLyricCue(
+            withCues,
+            cueId = "l1",
+            newText = "Hello there",
+            newStartUs = 100_000L,
+            newEndUs = 1_600_000L,
+        )
+        assertEquals("Hello there", updated.lyricCues[0].text)
+        assertEquals(100_000L, updated.lyricCues[0].startUs)
+        assertEquals(1_600_000L, updated.lyricCues[0].endUs)
+
+        // End before start clamps safely
+        val clamped = TimelineOperations.updateLyricCue(
+            updated,
+            cueId = "l2",
+            newText = "World!",
+            newStartUs = 2_000_000L,
+            newEndUs = 1_000_000L,
+        )
+        assertEquals(2_000_000L, clamped.lyricCues[1].endUs)
+
+        val deleted = TimelineOperations.deleteLyricCue(clamped, "l1")
+        assertEquals(listOf("l2"), deleted.lyricCues.map { it.id })
+        assertEquals(deleted, TimelineOperations.deleteLyricCue(deleted, "missing"))
+
+        val cleared = TimelineOperations.clearLyricCues(deleted)
+        assertTrue(cleared.lyricCues.isEmpty())
+        assertEquals(cleared, TimelineOperations.clearLyricCues(cleared))
+    }
 }

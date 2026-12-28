@@ -7,13 +7,17 @@ import androidx.lifecycle.viewModelScope
 import com.yourorg.appname.core.engine.ExportPreset
 import com.yourorg.appname.core.engine.MediaMetadataReader
 import com.yourorg.appname.core.engine.ProjectRepository
+import com.yourorg.appname.core.lyrics.LyricsGenerationProgress
+import com.yourorg.appname.core.lyrics.OfflineLyricsGenerator
 import com.yourorg.appname.core.model.AdjustmentParams
 import com.yourorg.appname.core.model.AspectRatio
 import com.yourorg.appname.core.model.EffectNode
+import com.yourorg.appname.core.model.LyricCue
 import com.yourorg.appname.core.model.Project
 import com.yourorg.appname.core.model.TimelineOperations
 import com.yourorg.appname.core.model.UndoRedoStack
 import com.yourorg.appname.core.model.VideoClip
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -31,12 +35,14 @@ class EditorViewModel(
     private val projectId: String,
     private val projectRepository: ProjectRepository,
     private val metadataReader: MediaMetadataReader,
+    private val lyricsGenerator: OfflineLyricsGenerator? = null,
     private val clockEpochMs: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
 ) : ViewModel() {
 
     private val undoRedoStack = UndoRedoStack<Project>()
     private var autoSaveJob: Job? = null
+    private var lyricsJob: Job? = null
     private var hasUnsavedChanges = false
 
     private val _uiState = MutableStateFlow(EditorUiState(isLoading = true))
@@ -44,6 +50,15 @@ class EditorViewModel(
 
     init {
         loadProject()
+        refreshModelStatus()
+    }
+
+    private fun refreshModelStatus() {
+        val generator = lyricsGenerator ?: return
+        viewModelScope.launch {
+            val modelName = runCatching { generator.modelManager.getReadyModelFile()?.name }.getOrNull()
+            _uiState.update { it.copy(modelReadyName = modelName) }
+        }
     }
 
     private fun loadProject() {
@@ -274,6 +289,181 @@ class EditorViewModel(
         }
     }
 
+    fun onSelectLanguage(code: String) {
+        _uiState.update { it.copy(selectedLanguageCode = code) }
+    }
+
+    fun onDownloadSmallModel() {
+        val generator = lyricsGenerator ?: run {
+            _uiState.update {
+                it.copy(lyricGenerationState = LyricGenerationState.Error("Lyrics engine unavailable"))
+            }
+            return
+        }
+        lyricsJob?.cancel()
+        lyricsJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(lyricGenerationState = LyricGenerationState.DownloadingModel(0f))
+            }
+            try {
+                val modelFile = generator.modelManager.downloadSmallModel { downloaded, total ->
+                    val progress = if (total > 0L) {
+                        (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    _uiState.update {
+                        it.copy(lyricGenerationState = LyricGenerationState.DownloadingModel(progress))
+                    }
+                }
+                _uiState.update {
+                    it.copy(
+                        modelReadyName = modelFile.name,
+                        lyricGenerationState = LyricGenerationState.Idle,
+                        snackbarMessage = "Whisper model ready (${modelFile.name})",
+                    )
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(lyricGenerationState = LyricGenerationState.Idle) }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        lyricGenerationState = LyricGenerationState.Error(
+                            e.localizedMessage ?: "Failed to download Whisper model",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun onImportModelUri(uri: Uri, displayName: String? = null) {
+        val generator = lyricsGenerator ?: return
+        lyricsJob?.cancel()
+        lyricsJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(lyricGenerationState = LyricGenerationState.DownloadingModel(0f))
+            }
+            try {
+                val modelFile = generator.modelManager.importLocalModel(uri, displayName)
+                _uiState.update {
+                    it.copy(
+                        modelReadyName = modelFile.name,
+                        lyricGenerationState = LyricGenerationState.Idle,
+                        snackbarMessage = "Imported model ${modelFile.name}",
+                    )
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(lyricGenerationState = LyricGenerationState.Idle) }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        lyricGenerationState = LyricGenerationState.Error(
+                            e.localizedMessage ?: "Failed to import model",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun onGenerateAutoLyrics() {
+        val generator = lyricsGenerator ?: return
+        val currentProject = _uiState.value.project ?: return
+        if (currentProject.videoClips.isEmpty()) {
+            _uiState.update { it.copy(snackbarMessage = "Tap + to add clips first") }
+            return
+        }
+
+        val languageCode = _uiState.value.selectedLanguageCode
+        lyricsJob?.cancel()
+        lyricsJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(lyricGenerationState = LyricGenerationState.ExtractingAudio(0f))
+            }
+            try {
+                val cues = generator.generateLyrics(
+                    project = currentProject,
+                    languageCode = languageCode,
+                ) { progress ->
+                    val mapped = when (progress) {
+                        is LyricsGenerationProgress.ExtractingAudio ->
+                            LyricGenerationState.ExtractingAudio(progress.progress)
+
+                        is LyricsGenerationProgress.Transcribing ->
+                            LyricGenerationState.Transcribing(progress.progress)
+                    }
+                    _uiState.update { it.copy(lyricGenerationState = mapped) }
+                }
+                onSetLyricCues(cues)
+                _uiState.update {
+                    it.copy(
+                        lyricGenerationState = LyricGenerationState.Idle,
+                        snackbarMessage = if (cues.isEmpty()) {
+                            "No speech detected"
+                        } else {
+                            "Generated ${cues.size} lyric line(s)"
+                        },
+                    )
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { it.copy(lyricGenerationState = LyricGenerationState.Idle) }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        lyricGenerationState = LyricGenerationState.Error(
+                            e.localizedMessage ?: "Auto-lyrics failed",
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun onCancelAutoLyrics() {
+        lyricsGenerator?.cancelActiveInference()
+        lyricsJob?.cancel()
+        lyricsJob = null
+        _uiState.update { it.copy(lyricGenerationState = LyricGenerationState.Idle) }
+    }
+
+    fun onSetLyricCues(cues: List<LyricCue>) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.setLyricCues(current, cues)
+        if (updated == current) return
+        applyEdit(updated, selectedClipId = _uiState.value.selectedClipId)
+    }
+
+    fun onUpdateLyricCue(cueId: String, text: String) {
+        val current = _uiState.value.project ?: return
+        val existing = current.lyricCues.firstOrNull { it.id == cueId } ?: return
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        val updated = TimelineOperations.updateLyricCue(
+            project = current,
+            cueId = cueId,
+            newText = trimmed,
+            newStartUs = existing.startUs,
+            newEndUs = existing.endUs,
+        )
+        if (updated == current) return
+        applyEdit(updated, selectedClipId = _uiState.value.selectedClipId)
+    }
+
+    fun onDeleteLyricCue(cueId: String) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.deleteLyricCue(current, cueId)
+        if (updated == current) return
+        applyEdit(updated, selectedClipId = _uiState.value.selectedClipId)
+    }
+
+    fun onClearLyrics() {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.clearLyricCues(current)
+        if (updated == current) return
+        applyEdit(updated, selectedClipId = _uiState.value.selectedClipId)
+    }
+
     fun onCycleAspectRatio() {
         val current = _uiState.value.project ?: return
         val nextRatio = when (current.aspectRatio) {
@@ -346,6 +536,8 @@ class EditorViewModel(
     }
 
     override fun onCleared() {
+        lyricsGenerator?.cancelActiveInference()
+        lyricsJob?.cancel()
         autoSaveJob?.cancel()
         val snapshot = _uiState.value.project
         if (hasUnsavedChanges && snapshot != null) {
@@ -409,6 +601,7 @@ class EditorViewModel(
             projectId: String,
             projectRepository: ProjectRepository,
             metadataReader: MediaMetadataReader,
+            lyricsGenerator: OfflineLyricsGenerator? = null,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -419,6 +612,7 @@ class EditorViewModel(
                     projectId = projectId,
                     projectRepository = projectRepository,
                     metadataReader = metadataReader,
+                    lyricsGenerator = lyricsGenerator,
                 ) as T
             }
         }

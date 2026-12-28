@@ -54,6 +54,7 @@ class MainActivity : ComponentActivity() {
         val container = (application as AppNameApplication).container
         val repository = container.projectRepository
         val metadataReader = container.metadataReader
+        val lyricsGenerator = container.offlineLyricsGenerator
 
         setContent {
             AppNameTheme {
@@ -84,6 +85,7 @@ class MainActivity : ComponentActivity() {
                             projectId = route.projectId,
                             repository = repository,
                             metadataReader = metadataReader,
+                            lyricsGenerator = lyricsGenerator,
                             onNavigateBack = navigateBack,
                         )
                     }

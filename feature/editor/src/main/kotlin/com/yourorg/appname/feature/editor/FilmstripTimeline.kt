@@ -41,7 +41,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -50,6 +49,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -64,7 +64,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.yourorg.appname.core.engine.ThumbnailExtractor
 import com.yourorg.appname.core.model.VideoClip
-import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.max
@@ -122,12 +121,13 @@ fun FilmstripTimeline(
     val minLabelSpacingPx = remember(density) {
         with(density) { TimelineGeometry.DEFAULT_MIN_LABEL_SPACING_DP.dp.toPx() }
     }
-    val coroutineScope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
 
     var pxPerSec by remember(densityValue) {
         mutableFloatStateOf(TimelineGeometry.defaultPxPerSec(densityValue))
     }
+    var isPinching by remember { mutableStateOf(false) }
+    var pendingZoomAnchorUs by remember { mutableStateOf<Long?>(null) }
     var isProgrammaticScroll by remember { mutableStateOf(false) }
     var wasScrollingByUser by remember { mutableStateOf(false) }
     var lastSeekDispatchMs by remember { mutableLongStateOf(0L) }
@@ -158,9 +158,21 @@ fun FilmstripTimeline(
         displayClips.sumOf { it.trimmedDurationUs }
     }
 
+    // 0. Re-anchor scroll position after pinch-to-zoom remeasures timeline width
+    LaunchedEffect(pxPerSec, pendingZoomAnchorUs) {
+        val anchorUs = pendingZoomAnchorUs ?: return@LaunchedEffect
+        val targetPx = TimelineGeometry.timeUsToPx(anchorUs, pxPerSec).roundToInt()
+        isProgrammaticScroll = true
+        try {
+            scrollState.scrollTo(targetPx)
+        } finally {
+            isProgrammaticScroll = false
+        }
+    }
+
     // 1. Playback -> scroll sync (programmatic, does not trigger user-scrub feedback loop)
-    LaunchedEffect(currentPositionUs, pxPerSec, isPlaying, activeTrim) {
-        if (!isPlaying || activeTrim != null || scrollState.isScrollInProgress) return@LaunchedEffect
+    LaunchedEffect(currentPositionUs, pxPerSec, isPlaying, activeTrim, isPinching) {
+        if (!isPlaying || activeTrim != null || isPinching || scrollState.isScrollInProgress) return@LaunchedEffect
         val targetPx = TimelineGeometry.timeUsToPx(currentPositionUs, pxPerSec).roundToInt()
         if (targetPx != scrollState.value) {
             isProgrammaticScroll = true
@@ -173,8 +185,10 @@ fun FilmstripTimeline(
     }
 
     // 2. Scroll -> playback pause + throttled seek + final exact seek on settle
-    LaunchedEffect(scrollState.isScrollInProgress, scrollState.value, pxPerSec, activeTrim) {
-        if (isProgrammaticScroll || activeTrim != null) return@LaunchedEffect
+    LaunchedEffect(scrollState.isScrollInProgress, scrollState.value, pxPerSec, activeTrim, isPinching) {
+        if (isProgrammaticScroll || activeTrim != null || isPinching || pendingZoomAnchorUs != null) {
+            return@LaunchedEffect
+        }
 
         if (scrollState.isScrollInProgress) {
             wasScrollingByUser = true
@@ -218,45 +232,46 @@ fun FilmstripTimeline(
             .fillMaxWidth()
             .height(180.dp)
             .background(TimelineBg)
-            // Pinch-to-zoom anchored on the timestamp under the center playhead
-            .pointerInput(Unit) {
+            // Intercept 2-finger pinch in Initial pass before horizontalScroll consumes touches
+            .pointerInput(minPxPerSec, maxPxPerSec) {
                 awaitEachGesture {
-                    do {
-                        val event = awaitPointerEvent()
-                        if (event.changes.size >= 2) {
-                            val zoom = event.calculateZoom()
-                            if (zoom != 1f && !zoom.isNaN()) {
-                                if (latestIsPlaying) {
-                                    latestOnPause()
-                                }
-                                val oldScale = latestPxPerSec
-                                val newScale = (oldScale * zoom).coerceIn(
-                                    minPxPerSec,
-                                    maxPxPerSec,
-                                )
-                                if (newScale != oldScale) {
-                                    val anchorTimeUs = TimelineGeometry.pxToTimeUs(
+                    try {
+                        do {
+                            val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                            val pressedCount = event.changes.count { it.pressed }
+                            if (pressedCount >= 2) {
+                                if (!isPinching) {
+                                    isPinching = true
+                                    if (latestIsPlaying) {
+                                        latestOnPause()
+                                    }
+                                    pendingZoomAnchorUs = TimelineGeometry.pxToTimeUs(
                                         scrollState.value.toFloat(),
-                                        oldScale,
+                                        latestPxPerSec,
                                     )
-                                    pxPerSec = newScale
-                                    val targetScrollPx = TimelineGeometry.timeUsToPx(
-                                        anchorTimeUs,
-                                        newScale,
-                                    ).roundToInt()
-                                    coroutineScope.launch {
-                                        isProgrammaticScroll = true
-                                        try {
-                                            scrollState.scrollTo(targetScrollPx)
-                                        } finally {
-                                            isProgrammaticScroll = false
-                                        }
+                                }
+                                val zoom = event.calculateZoom()
+                                if (!zoom.isNaN() && zoom > 0f && zoom != 1f) {
+                                    val newScale = (latestPxPerSec * zoom).coerceIn(
+                                        minPxPerSec,
+                                        maxPxPerSec,
+                                    )
+                                    if (newScale != latestPxPerSec) {
+                                        pxPerSec = newScale
                                     }
                                 }
                                 event.changes.forEach { it.consume() }
+                            } else if (isPinching) {
+                                // Keep consuming until the last finger lifts so no stray scroll/tap fires
+                                event.changes.forEach { it.consume() }
                             }
+                        } while (event.changes.any { it.pressed })
+                    } finally {
+                        if (isPinching) {
+                            isPinching = false
+                            pendingZoomAnchorUs = null
                         }
-                    } while (event.changes.any { it.pressed })
+                    }
                 }
             },
     ) {
@@ -274,7 +289,7 @@ fun FilmstripTimeline(
                 .fillMaxSize()
                 .horizontalScroll(
                     state = scrollState,
-                    enabled = activeTrim == null,
+                    enabled = activeTrim == null && !isPinching,
                 )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },

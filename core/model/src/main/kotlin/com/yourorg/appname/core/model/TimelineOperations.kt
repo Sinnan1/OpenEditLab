@@ -142,6 +142,51 @@ object TimelineOperations {
         return project.replaceClipAt(clipIndex, clip.copy(effects = emptyList()))
     }
 
+    fun setLyricCues(
+        project: Project,
+        cues: List<LyricCue>,
+    ): Project {
+        if (project.lyricCues == cues) return project
+        return project.copy(lyricCues = cues)
+    }
+
+    fun updateLyricCue(
+        project: Project,
+        cueId: String,
+        newText: String,
+        newStartUs: Long,
+        newEndUs: Long,
+    ): Project {
+        val index = project.lyricCues.indexOfFirst { it.id == cueId }
+        if (index == -1) return project
+        val existing = project.lyricCues[index]
+        val clampedStart = newStartUs.coerceAtLeast(0L)
+        val clampedEnd = newEndUs.coerceAtLeast(clampedStart)
+        val updated = existing.copy(
+            text = newText,
+            startUs = clampedStart,
+            endUs = clampedEnd,
+        )
+        if (updated == existing) return project
+        val updatedCues = project.lyricCues.toMutableList()
+        updatedCues[index] = updated
+        return project.copy(lyricCues = updatedCues)
+    }
+
+    fun deleteLyricCue(
+        project: Project,
+        cueId: String,
+    ): Project {
+        val updatedCues = project.lyricCues.filterNot { it.id == cueId }
+        if (updatedCues.size == project.lyricCues.size) return project
+        return project.copy(lyricCues = updatedCues)
+    }
+
+    fun clearLyricCues(project: Project): Project {
+        if (project.lyricCues.isEmpty()) return project
+        return project.copy(lyricCues = emptyList())
+    }
+
     fun clipStartPositionUs(project: Project, clipId: String): Long? {
         var cursorUs = 0L
         for (clip in project.videoClips) {

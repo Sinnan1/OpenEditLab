@@ -6,6 +6,7 @@ import com.yourorg.appname.core.engine.ProjectSummary
 import com.yourorg.appname.core.engine.VideoClipMetadata
 import com.yourorg.appname.core.model.AdjustmentParams
 import com.yourorg.appname.core.model.AspectRatio
+import com.yourorg.appname.core.model.LyricCue
 import com.yourorg.appname.core.model.Project
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -328,6 +329,45 @@ class EditorViewModelTest {
         viewModel.onUndo()
         advanceUntilIdle()
         assertEquals(listOf("bw_film"), viewModel.uiState.value.project!!.videoClips.single().effects.map { it.effectId })
+    }
+
+    @Test
+    fun setEditDeleteAndUndoLyricCues() = runTest {
+        val repo = createSeededRepo(emptyProject())
+        val viewModel = EditorViewModel(
+            projectId = "proj-1",
+            projectRepository = repo,
+            metadataReader = FakeMediaMetadataReader(emptyMap()),
+            clockEpochMs = { 9_000L },
+        )
+        advanceUntilIdle()
+
+        val cues = listOf(
+            LyricCue(id = "l1", text = "Hello", startUs = 0L, endUs = 1_000_000L),
+            LyricCue(id = "l2", text = "World", startUs = 1_000_000L, endUs = 2_000_000L),
+        )
+        viewModel.onSetLyricCues(cues)
+        advanceTimeBy(EditorViewModel.AUTO_SAVE_DEBOUNCE_MS + 50L)
+        advanceUntilIdle()
+        assertEquals(cues, repo.loadProject("proj-1")?.lyricCues)
+
+        viewModel.onUpdateLyricCue("l1", "  Updated Hello  ")
+        advanceUntilIdle()
+        assertEquals("Updated Hello", viewModel.uiState.value.project?.lyricCues?.get(0)?.text)
+
+        viewModel.onDeleteLyricCue("l2")
+        advanceUntilIdle()
+        assertEquals(listOf("l1"), viewModel.uiState.value.project?.lyricCues?.map { it.id })
+
+        // Undo delete -> restores l2
+        viewModel.onUndo()
+        advanceUntilIdle()
+        assertEquals(listOf("l1", "l2"), viewModel.uiState.value.project?.lyricCues?.map { it.id })
+
+        // Undo edit -> restores original text
+        viewModel.onUndo()
+        advanceUntilIdle()
+        assertEquals("Hello", viewModel.uiState.value.project?.lyricCues?.get(0)?.text)
     }
 
     private class FakeMediaMetadataReader(

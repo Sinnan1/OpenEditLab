@@ -31,6 +31,9 @@ captures/
 hs_err_pid*
 replay_pid*
 
+# Vendored native dependencies (see README.md)
+third_party/whisper.cpp/
+
 # OS files
 .DS_Store
 Thumbs.db

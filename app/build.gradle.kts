@@ -29,11 +29,16 @@ android {
     buildFeatures {
         compose = true
     }
+
+    androidResources {
+        noCompress += "bin"
+    }
 }
 
 dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:engine"))
+    implementation(project(":core:lyrics"))
     implementation(project(":feature:projects"))
     implementation(project(":feature:editor"))
 

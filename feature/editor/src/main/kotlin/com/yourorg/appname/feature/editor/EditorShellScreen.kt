@@ -63,9 +63,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -84,7 +88,9 @@ import com.yourorg.appname.core.engine.MediaUriHelper
 import com.yourorg.appname.core.engine.PreviewController
 import com.yourorg.appname.core.engine.ProjectRepository
 import com.yourorg.appname.core.engine.ThumbnailExtractor
+import com.yourorg.appname.core.lyrics.OfflineLyricsGenerator
 import com.yourorg.appname.core.model.AspectRatio
+import com.yourorg.appname.core.model.LyricCue
 import com.yourorg.appname.core.shaders.LiveAdjustmentHolder
 import com.yourorg.appname.core.shaders.LiveEffectHolder
 import kotlinx.coroutines.launch
@@ -124,13 +130,14 @@ fun EditorShellScreen(
     projectId: String,
     repository: ProjectRepository,
     metadataReader: MediaMetadataReader,
+    lyricsGenerator: OfflineLyricsGenerator? = null,
     onNavigateBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val viewModel: EditorViewModel = viewModel(
         key = projectId,
-        factory = EditorViewModel.factory(projectId, repository, metadataReader),
+        factory = EditorViewModel.factory(projectId, repository, metadataReader, lyricsGenerator),
     )
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -153,11 +160,20 @@ fun EditorShellScreen(
     var scrubPositionUs by remember { mutableStateOf<Long?>(null) }
     var showAdjustDrawer by remember { mutableStateOf(false) }
     var showEffectsDrawer by remember { mutableStateOf(false) }
+    var showLyricsDrawer by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
     val displayedPositionUs = scrubPositionUs ?: currentPositionUs
 
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+
+    val pickModelLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.onImportModelUri(uri)
+        }
+    }
 
     val pickVideosLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(),
@@ -199,6 +215,7 @@ fun EditorShellScreen(
             viewModel.onSelectClipAtPosition(displayedPositionUs)
         }
         showEffectsDrawer = false
+        showLyricsDrawer = false
         showAdjustDrawer = true
     }
 
@@ -212,7 +229,14 @@ fun EditorShellScreen(
             viewModel.onSelectClipAtPosition(displayedPositionUs)
         }
         showAdjustDrawer = false
+        showLyricsDrawer = false
         showEffectsDrawer = true
+    }
+
+    fun openLyricsDrawer() {
+        showAdjustDrawer = false
+        showEffectsDrawer = false
+        showLyricsDrawer = true
     }
 
     fun openExportAndStart() {
@@ -225,6 +249,7 @@ fun EditorShellScreen(
         viewModel.flushSave()
         showAdjustDrawer = false
         showEffectsDrawer = false
+        showLyricsDrawer = false
         showExportSheet = true
         exportManager.startExport(
             project = currentProject,
@@ -386,11 +411,19 @@ fun EditorShellScreen(
                 onExportClick = ::openExportAndStart,
             )
 
+            val activeLyricCue = remember(project?.lyricCues, displayedPositionUs) {
+                project?.lyricCues?.firstOrNull { cue ->
+                    displayedPositionUs in cue.startUs..cue.endUs
+                }
+            }
+
             // 2. Preview Viewport (weight 1f) — SURFACE_TYPE_SURFACE_VIEW required by CompositionPlayer
             EditorPreviewViewport(
                 aspectRatio = currentRatio,
                 hasClips = hasClips,
                 previewController = previewController,
+                activeLyricCue = activeLyricCue,
+                currentPositionUs = displayedPositionUs,
                 onEmptyTap = ::launchVideoPicker,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -458,6 +491,27 @@ fun EditorShellScreen(
                     )
                 }
 
+                showLyricsDrawer -> {
+                    LyricsDrawer(
+                        modelReadyName = uiState.modelReadyName,
+                        selectedLanguageCode = uiState.selectedLanguageCode,
+                        generationState = uiState.lyricGenerationState,
+                        lyricCues = project?.lyricCues.orEmpty(),
+                        onSelectLanguage = viewModel::onSelectLanguage,
+                        onDownloadModel = viewModel::onDownloadSmallModel,
+                        onImportLocalModel = {
+                            pickModelLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+                        },
+                        onGenerateLyrics = viewModel::onGenerateAutoLyrics,
+                        onCancel = viewModel::onCancelAutoLyrics,
+                        onSeekToCue = { startUs -> previewController.seekToUs(startUs) },
+                        onEditCue = viewModel::onUpdateLyricCue,
+                        onDeleteCue = viewModel::onDeleteLyricCue,
+                        onClearAll = viewModel::onClearLyrics,
+                        onDismiss = { showLyricsDrawer = false },
+                    )
+                }
+
                 else -> {
                     FilmstripTimeline(
                         clips = project?.videoClips.orEmpty(),
@@ -485,6 +539,7 @@ fun EditorShellScreen(
                         onDeleteClick = viewModel::onDeleteSelectedClip,
                         onAdjustClick = ::openAdjustDrawer,
                         onEffectsClick = ::openEffectsDrawer,
+                        onTextClick = ::openLyricsDrawer,
                         onRatioClick = viewModel::onCycleAspectRatio,
                         onStubClick = { viewModel.showSnackbar(COMING_NEXT_STEP_MESSAGE) },
                     )
@@ -605,6 +660,8 @@ private fun EditorPreviewViewport(
     aspectRatio: AspectRatio,
     hasClips: Boolean,
     previewController: PreviewController,
+    activeLyricCue: LyricCue?,
+    currentPositionUs: Long,
     onEmptyTap: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -631,6 +688,15 @@ private fun EditorPreviewViewport(
                     surfaceType = SURFACE_TYPE_SURFACE_VIEW,
                     modifier = Modifier.fillMaxSize(),
                 )
+                if (activeLyricCue != null) {
+                    LiveLyricOverlay(
+                        cue = activeLyricCue,
+                        currentPositionUs = currentPositionUs,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 12.dp, vertical = 16.dp),
+                    )
+                }
             } else {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(
@@ -655,6 +721,60 @@ private fun EditorPreviewViewport(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LiveLyricOverlay(
+    cue: LyricCue,
+    currentPositionUs: Long,
+    modifier: Modifier = Modifier,
+) {
+    val annotated = remember(cue, currentPositionUs) {
+        buildAnnotatedString {
+            if (cue.words.isEmpty()) {
+                append(cue.text)
+            } else {
+                cue.words.forEachIndexed { index, word ->
+                    if (index > 0) append(' ')
+                    val isActive = currentPositionUs in word.startUs..word.endUs
+                    if (isActive) {
+                        withStyle(
+                            SpanStyle(
+                                color = EditorAccent,
+                                fontWeight = FontWeight.ExtraBold,
+                            ),
+                        ) {
+                            append(word.text)
+                        }
+                    } else {
+                        withStyle(
+                            SpanStyle(
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                        ) {
+                            append(word.text)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .background(Color.Black.copy(alpha = 0.62f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = annotated,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+            textAlign = TextAlign.Center,
+        )
     }
 }
 
@@ -730,6 +850,7 @@ private fun EditorToolDock(
     onDeleteClick: () -> Unit,
     onAdjustClick: () -> Unit,
     onEffectsClick: () -> Unit,
+    onTextClick: () -> Unit,
     onRatioClick: () -> Unit,
     onStubClick: () -> Unit,
 ) {
@@ -773,7 +894,7 @@ private fun EditorToolDock(
         } else {
             DockToolItem(icon = Icons.Rounded.ContentCut, label = "Edit", onClick = onEditClick)
             DockToolItem(icon = Icons.Rounded.MusicNote, label = "Audio", onClick = onStubClick)
-            DockToolItem(icon = Icons.Rounded.TextFields, label = "Text", onClick = onStubClick)
+            DockToolItem(icon = Icons.Rounded.TextFields, label = "Text", onClick = onTextClick)
             DockToolItem(icon = Icons.Rounded.AutoAwesome, label = "Effects", onClick = onEffectsClick)
             DockToolItem(icon = Icons.Rounded.Tune, label = "Adjust", onClick = onAdjustClick)
             DockToolItem(
