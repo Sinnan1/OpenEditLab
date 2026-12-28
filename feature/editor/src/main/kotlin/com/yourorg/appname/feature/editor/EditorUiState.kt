@@ -1,6 +1,8 @@
 package com.yourorg.appname.feature.editor
 
 import com.yourorg.appname.core.engine.ExportPreset
+import com.yourorg.appname.core.lyrics.InstalledWhisperModel
+import com.yourorg.appname.core.lyrics.WhisperModelTier
 import com.yourorg.appname.core.model.LyricCue
 import com.yourorg.appname.core.model.Project
 
@@ -24,6 +26,9 @@ data class EditorUiState(
     val exportPreset: ExportPreset = ExportPreset.FHD_1080P,
     val lyricGenerationState: LyricGenerationState = LyricGenerationState.Idle,
     val modelReadyName: String? = null,
+    val installedModels: List<InstalledWhisperModel> = emptyList(),
+    val recommendedModelTier: WhisperModelTier = WhisperModelTier.SMALL_Q5_1,
+    val downloadingTier: WhisperModelTier? = null,
     val selectedLanguageCode: String = "auto",
     val useDtwTiming: Boolean = false,
     val streamingLyricCues: List<LyricCue> = emptyList(),

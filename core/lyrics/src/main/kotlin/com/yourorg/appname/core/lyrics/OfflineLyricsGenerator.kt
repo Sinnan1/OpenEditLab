@@ -18,13 +18,14 @@ sealed interface LyricsGenerationProgress {
 }
 
 /**
- * Orchestrates offline timeline audio extraction (0..20%), `whisper.cpp` inference
- * (20..100%), live segment streaming, and word-level lyric grouping with guaranteed
- * native memory cleanup.
+ * Orchestrates offline timeline audio extraction (0..20%), optional RMS silence
+ * splitting, reused-context `whisper.cpp` inference (20..100%), timestamp remapping,
+ * live segment streaming, and guaranteed native memory cleanup.
  */
 class OfflineLyricsGenerator(
     private val context: Context,
-    val modelManager: WhisperModelManager = WhisperModelManager(context),
+    val preferences: WhisperPreferences = SharedPrefsWhisperPreferences(context),
+    val modelManager: WhisperModelManager = WhisperModelManager(context, preferences),
     private val audioExtractor: TimelineAudioExtractor = TimelineAudioExtractor(context),
     private val inferenceDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
@@ -34,7 +35,7 @@ class OfflineLyricsGenerator(
     suspend fun generateLyrics(
         project: Project,
         languageCode: String = "auto",
-        useDtw: Boolean = false,
+        useDtwOverride: Boolean? = null,
         numThreadsOverride: Int? = null,
         modelFileOverride: File? = null,
         onProgress: (LyricsGenerationProgress) -> Unit = {},
@@ -44,7 +45,7 @@ class OfflineLyricsGenerator(
             error("Add at least one video clip before generating lyrics")
         }
 
-        val modelFile = modelFileOverride ?: modelManager.getReadyModelFile()
+        val modelFile = modelFileOverride ?: modelManager.getActiveModelFile()
             ?: error("Whisper model is not installed yet")
 
         // Stage 1: Stream edited timeline audio directly to 16kHz mono float PCM
@@ -58,47 +59,94 @@ class OfflineLyricsGenerator(
 
         coroutineContext.ensureActive()
 
-        // Stage 2: Load Whisper model and transcribe on background thread
-        onProgress(LyricsGenerationProgress.Transcribing(0f))
-        val isSmallModel = modelFile.name.contains("small", ignoreCase = true)
-        val enableDtwSmall = useDtw && isSmallModel
-        val useFlashAttn = !enableDtwSmall
-        val numThreads = numThreadsOverride ?: CpuTopology.recommendedThreadCount()
+        // Stage 2: Split silence gaps (if enabled) while reusing one native Whisper context
+        val chunks = if (preferences.skipSilenceGaps) {
+            SilenceSplitter.splitSpeechChunks(samples)
+        } else {
+            listOf(SpeechChunk(0, samples.size))
+        }
+        if (chunks.isEmpty()) {
+            return@withContext emptyList()
+        }
 
+        val useDtw = useDtwOverride ?: preferences.useAccurateDtw
+        val dtwPreset = if (useDtw) {
+            WhisperModelTier.dtwPresetForFileName(modelFile.name)
+        } else {
+            WhisperModelTier.DTW_PRESET_NONE
+        }
+        val useFlashAttn = (dtwPreset == WhisperModelTier.DTW_PRESET_NONE)
+        val fastCores = CpuTopology.recommendedThreadCount()
+        val numThreads = numThreadsOverride ?: preferences.threadMode.resolveThreads(fastCores)
+
+        onProgress(LyricsGenerationProgress.Transcribing(0f))
         WhisperNative.resetCancel()
         val contextPtr = WhisperNative.initContext(
             modelPath = modelFile.absolutePath,
             useFlashAttn = useFlashAttn,
-            enableDtwSmall = enableDtwSmall,
+            dtwPreset = dtwPreset,
         )
         if (contextPtr == 0L) {
             error("Failed to initialize Whisper model (${modelFile.name})")
         }
 
-        val streamedSegments = mutableListOf<RawWhisperSegment>()
-        try {
-            val rawSegments = WhisperNative.transcribe(
-                contextPtr = contextPtr,
-                samples = samples,
-                language = languageCode,
-                numThreads = numThreads,
-                callback = object : WhisperCallback {
-                    override fun onProgress(progressPercent: Int) {
-                        onProgress(
-                            LyricsGenerationProgress.Transcribing(
-                                (progressPercent.coerceIn(0, 100) / 100f),
-                            ),
-                        )
-                    }
+        val totalChunkSamples = chunks.sumOf { it.sampleCount.toLong() }.coerceAtLeast(1L)
+        var completedSamples = 0L
+        val accumulatedCues = mutableListOf<LyricCue>()
 
-                    override fun onSegment(segment: RawWhisperSegment) {
-                        streamedSegments += segment
-                        onPartialCues(WhisperWordGrouper.groupSegments(streamedSegments.toList()))
-                    }
-                },
-            )
-            coroutineContext.ensureActive()
-            WhisperWordGrouper.groupSegments(rawSegments.toList())
+        try {
+            for (chunk in chunks) {
+                coroutineContext.ensureActive()
+                val chunkSamples = if (chunk.startSample == 0 && chunk.endSample == samples.size) {
+                    samples
+                } else {
+                    samples.copyOfRange(chunk.startSample, chunk.endSample)
+                }
+                val chunkOffsetUs = (chunk.startSample.toLong() * 1_000_000L) /
+                    AudioResampler.TARGET_SAMPLE_RATE.toLong()
+                val chunkWeight = chunk.sampleCount.toLong()
+                val streamedChunkSegments = mutableListOf<RawWhisperSegment>()
+
+                val rawSegments = WhisperNative.transcribe(
+                    contextPtr = contextPtr,
+                    samples = chunkSamples,
+                    language = languageCode,
+                    numThreads = numThreads,
+                    callback = object : WhisperCallback {
+                        override fun onProgress(progressPercent: Int) {
+                            val chunkFrac = progressPercent.coerceIn(0, 100) / 100.0
+                            val overall = ((completedSamples + chunkWeight * chunkFrac) / totalChunkSamples)
+                                .toFloat()
+                                .coerceIn(0f, 1f)
+                            onProgress(LyricsGenerationProgress.Transcribing(overall))
+                        }
+
+                        override fun onSegment(segment: RawWhisperSegment) {
+                            streamedChunkSegments += segment
+                            val chunkCues = SilenceSplitter.shiftCuesByOffset(
+                                cues = WhisperWordGrouper.groupSegments(streamedChunkSegments.toList()),
+                                offsetUs = chunkOffsetUs,
+                            )
+                            val preview = reindexCues(accumulatedCues + chunkCues)
+                            onPartialCues(preview)
+                        }
+                    },
+                )
+                coroutineContext.ensureActive()
+
+                val finalizedChunkCues = SilenceSplitter.shiftCuesByOffset(
+                    cues = WhisperWordGrouper.groupSegments(rawSegments.toList()),
+                    offsetUs = chunkOffsetUs,
+                )
+                accumulatedCues += finalizedChunkCues
+                completedSamples += chunkWeight
+                onProgress(
+                    LyricsGenerationProgress.Transcribing(
+                        (completedSamples.toFloat() / totalChunkSamples.toFloat()).coerceIn(0f, 1f),
+                    ),
+                )
+            }
+            reindexCues(accumulatedCues)
         } catch (ce: CancellationException) {
             WhisperNative.cancel()
             throw ce
@@ -110,4 +158,7 @@ class OfflineLyricsGenerator(
     fun cancelActiveInference() {
         runCatching { WhisperNative.cancel() }
     }
+
+    private fun reindexCues(cues: List<LyricCue>): List<LyricCue> =
+        cues.mapIndexed { index, cue -> cue.copy(id = "whisper-${index + 1}") }
 }

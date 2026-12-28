@@ -16,28 +16,32 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.yourorg.appname.feature.editor.EditorShellScreen
 import com.yourorg.appname.feature.projects.ProjectsScreen
 import com.yourorg.appname.feature.projects.ProjectsViewModel
+import com.yourorg.appname.feature.projects.SettingsScreen
 import com.yourorg.appname.ui.theme.AppNameTheme
 
 sealed interface AppRoute {
     data object Projects : AppRoute
+    data object Settings : AppRoute
     data class Editor(val projectId: String) : AppRoute
 
     companion object {
         private const val PROJECTS_KEY = "projects"
+        private const val SETTINGS_KEY = "settings"
         private const val EDITOR_PREFIX = "editor:"
 
         val Saver: Saver<AppRoute, String> = Saver(
             save = { route ->
                 when (route) {
                     Projects -> PROJECTS_KEY
+                    Settings -> SETTINGS_KEY
                     is Editor -> "$EDITOR_PREFIX${route.projectId}"
                 }
             },
             restore = { saved ->
-                if (saved.startsWith(EDITOR_PREFIX)) {
-                    Editor(saved.removePrefix(EDITOR_PREFIX))
-                } else {
-                    Projects
+                when {
+                    saved == SETTINGS_KEY -> Settings
+                    saved.startsWith(EDITOR_PREFIX) -> Editor(saved.removePrefix(EDITOR_PREFIX))
+                    else -> Projects
                 }
             },
         )
@@ -72,6 +76,21 @@ class MainActivity : ComponentActivity() {
                             onOpenProject = { projectId ->
                                 currentRoute = AppRoute.Editor(projectId)
                             },
+                            onOpenSettings = {
+                                currentRoute = AppRoute.Settings
+                            },
+                        )
+                    }
+
+                    AppRoute.Settings -> {
+                        val navigateBack = {
+                            currentRoute = AppRoute.Projects
+                        }
+                        BackHandler(onBack = navigateBack)
+                        SettingsScreen(
+                            modelManager = container.whisperModelManager,
+                            preferences = container.whisperPreferences,
+                            onNavigateBack = navigateBack,
                         )
                     }
 

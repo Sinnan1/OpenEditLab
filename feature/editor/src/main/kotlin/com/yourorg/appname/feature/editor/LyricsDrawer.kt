@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
@@ -26,9 +27,12 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -54,6 +58,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.yourorg.appname.core.lyrics.InstalledWhisperModel
+import com.yourorg.appname.core.lyrics.WhisperModelTier
 import com.yourorg.appname.core.model.LyricCue
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -81,6 +87,9 @@ private val LANGUAGE_OPTIONS = listOf(
 @Composable
 fun LyricsDrawer(
     modelReadyName: String?,
+    installedModels: List<InstalledWhisperModel>,
+    recommendedModelTier: WhisperModelTier,
+    downloadingTier: WhisperModelTier?,
     selectedLanguageCode: String,
     useDtwTiming: Boolean,
     generationState: LyricGenerationState,
@@ -88,7 +97,8 @@ fun LyricsDrawer(
     streamingCues: List<LyricCue>,
     onSelectLanguage: (String) -> Unit,
     onToggleUseDtw: () -> Unit,
-    onDownloadModel: () -> Unit,
+    onSelectActiveModel: (String) -> Unit,
+    onDownloadTier: (WhisperModelTier) -> Unit,
     onImportLocalModel: () -> Unit,
     onGenerateLyrics: () -> Unit,
     onCancel: () -> Unit,
@@ -100,11 +110,12 @@ fun LyricsDrawer(
     modifier: Modifier = Modifier,
 ) {
     var cueToEdit by remember { mutableStateOf<LyricCue?>(null) }
+    var showModelMenu by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .height(268.dp)
+            .height(292.dp)
             .background(LyricsDrawerBg)
             .padding(horizontal = 12.dp, vertical = 8.dp),
     ) {
@@ -150,7 +161,11 @@ fun LyricsDrawer(
         if (isBusy) {
             val (stageLabel, progress) = when (generationState) {
                 is LyricGenerationState.DownloadingModel ->
-                    "Downloading Whisper Small..." to generationState.progress
+                    if (downloadingTier != null) {
+                        "Downloading Whisper ${downloadingTier.shortLabel}..." to generationState.progress
+                    } else {
+                        "Importing Whisper model..." to generationState.progress
+                    }
 
                 is LyricGenerationState.ExtractingAudio ->
                     "Extracting timeline audio..." to generationState.progress * 0.2f
@@ -220,55 +235,209 @@ fun LyricsDrawer(
             )
         }
 
-        if (modelReadyName == null) {
-            // Model setup card
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = LyricsSurface,
-                border = BorderStroke(1.dp, LyricsBorder),
+        val activeModel = installedModels.firstOrNull { it.isActive }
+            ?: installedModels.firstOrNull { it.fileName == modelReadyName }
+            ?: installedModels.firstOrNull()
+
+        if (modelReadyName == null && installedModels.isEmpty()) {
+            // Model setup card: device-recommended tier highlighted + Tiny/Base/Small + Offline Import
+            val orderedTiers = remember(recommendedModelTier) {
+                listOf(recommendedModelTier) + WhisperModelTier.entries.filter { it != recommendedModelTier }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        text = "On-device Whisper model required for offline transcription",
-                        color = LyricsTextMuted,
-                        fontSize = 12.sp,
-                    )
-                    Button(
-                        onClick = onDownloadModel,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = LyricsAccent,
-                            contentColor = LyricsOnAccent,
+                Text(
+                    text = "Pick an offline Whisper model for this device",
+                    color = LyricsTextMuted,
+                    fontSize = 12.sp,
+                )
+
+                orderedTiers.forEach { tier ->
+                    val isRecommended = tier == recommendedModelTier
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = LyricsSurface,
+                        border = BorderStroke(
+                            width = if (isRecommended) 1.5.dp else 1.dp,
+                            color = if (isRecommended) LyricsAccent else LyricsBorder,
                         ),
-                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Download Whisper Small (~190 MB)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = "${tier.shortLabel} (${tier.approxSizeMb} MB)",
+                                        color = LyricsTextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    if (isRecommended) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = LyricsAccent.copy(alpha = 0.16f),
+                                        ) {
+                                            Text(
+                                                text = "Recommended",
+                                                color = LyricsAccent,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = tier.displayName,
+                                    color = LyricsTextMuted,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                            Button(
+                                onClick = { onDownloadTier(tier) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isRecommended) LyricsAccent else LyricsBorder,
+                                    contentColor = if (isRecommended) LyricsOnAccent else LyricsTextPrimary,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(32.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Get", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
-                    OutlinedButton(
-                        onClick = onImportLocalModel,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.FolderOpen,
-                            contentDescription = null,
-                            tint = LyricsTextPrimary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Import Local .bin Model (Offline)", color = LyricsTextPrimary, fontSize = 13.sp)
-                    }
+                }
+
+                OutlinedButton(
+                    onClick = onImportLocalModel,
+                    border = BorderStroke(1.dp, LyricsBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FolderOpen,
+                        contentDescription = null,
+                        tint = LyricsTextPrimary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Import .bin (Offline)", color = LyricsTextPrimary, fontSize = 12.sp)
                 }
             }
         } else {
+            // Compact active-model selector pill + quick switch menu
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Box {
+                    val pillLabel = if (activeModel != null) {
+                        val name = activeModel.tier?.shortLabel ?: activeModel.displayName
+                        "$name · ${formatModelSizeMb(activeModel.sizeBytes)}"
+                    } else {
+                        modelReadyName.orEmpty()
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = installedModels.isNotEmpty()) {
+                                showModelMenu = true
+                            },
+                        shape = RoundedCornerShape(8.dp),
+                        color = LyricsSurface,
+                        border = BorderStroke(1.dp, LyricsBorder),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = pillLabel,
+                                color = LyricsTextPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (installedModels.size > 1) {
+                                Spacer(modifier = Modifier.width(2.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "Switch model",
+                                    tint = LyricsTextMuted,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = showModelMenu,
+                        onDismissRequest = { showModelMenu = false },
+                        containerColor = LyricsSurface,
+                    ) {
+                        installedModels.forEach { model ->
+                            val itemLabel = buildString {
+                                append(model.tier?.shortLabel ?: model.displayName)
+                                append(" · ")
+                                append(formatModelSizeMb(model.sizeBytes))
+                            }
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = itemLabel,
+                                        color = if (model.isActive) LyricsAccent else LyricsTextPrimary,
+                                        fontWeight = if (model.isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                        fontSize = 13.sp,
+                                    )
+                                },
+                                trailingIcon = if (model.isActive) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Active",
+                                            tint = LyricsAccent,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                                onClick = {
+                                    showModelMenu = false
+                                    onSelectActiveModel(model.fileName)
+                                },
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = if (useDtwTiming) "DTW on" else "Flash Attn",
+                    color = LyricsTextMuted,
+                    fontSize = 11.sp,
+                )
+            }
+
             // Language chips
             Row(
                 modifier = Modifier
@@ -456,6 +625,11 @@ fun LyricsDrawer(
             },
         )
     }
+}
+
+private fun formatModelSizeMb(bytes: Long): String {
+    val mb = bytes.toDouble() / (1024.0 * 1024.0)
+    return String.format(Locale.US, "%.0f MB", mb)
 }
 
 private fun formatLyricTimestamp(timeUs: Long): String {

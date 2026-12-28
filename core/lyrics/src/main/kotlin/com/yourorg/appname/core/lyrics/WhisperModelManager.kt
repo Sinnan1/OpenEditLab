@@ -13,50 +13,127 @@ import java.net.URL
 import kotlin.coroutines.coroutineContext
 
 /**
- * Manages local Whisper GGML model files inside `filesDir/models/`.
+ * Manages local Whisper GGML `.bin` model files inside `filesDir/models/`.
  *
- * Supports:
- * 1. Auto-extracting a bundled `assets/models/ggml-small-q5_1.bin` asset if present.
- * 2. 100% offline import of any local `.bin` model via Android `OpenDocument`.
- * 3. Optional, user-triggered one-time HTTPS download of `ggml-small-q5_1.bin`.
+ * Supports multi-tier downloads (Tiny / Base / Small), 100% offline `.bin` import,
+ * optional bundled asset extraction, active-model persistence, and safe deletion.
  */
-class WhisperModelManager(
-    private val context: Context,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+class WhisperModelManager private constructor(
+    private val modelsDirProvider: () -> File,
+    private val preferences: WhisperPreferences,
+    private val openAssetStream: ((String) -> java.io.InputStream)?,
+    private val openContentStream: ((Uri) -> java.io.InputStream?)?,
+    private val ioDispatcher: CoroutineDispatcher,
+    private val minValidSizeBytes: Long,
 ) {
-    private val modelsDir: File
-        get() = File(context.filesDir, MODELS_DIR_NAME)
+    constructor(
+        context: Context,
+        preferences: WhisperPreferences = SharedPrefsWhisperPreferences(context),
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ) : this(
+        modelsDirProvider = { File(context.applicationContext.filesDir, MODELS_DIR_NAME) },
+        preferences = preferences,
+        openAssetStream = { path -> context.applicationContext.assets.open(path) },
+        openContentStream = { uri -> context.applicationContext.contentResolver.openInputStream(uri) },
+        ioDispatcher = ioDispatcher,
+        minValidSizeBytes = MIN_MODEL_SIZE_BYTES,
+    )
 
-    suspend fun getReadyModelFile(): File? = withContext(ioDispatcher) {
-        val dir = modelsDir
-        val preferred = File(dir, DEFAULT_MODEL_NAME)
-        if (isValidModelFile(preferred)) return@withContext preferred
+    suspend fun listInstalledModels(): List<InstalledWhisperModel> = withContext(ioDispatcher) {
+        val dir = modelsDirProvider()
+        if (!dir.exists() || !dir.isDirectory) return@withContext emptyList()
+
+        val validFiles = dir.listFiles { file ->
+            file.isFile && file.name.endsWith(".bin", ignoreCase = true) && isValidModelFile(file)
+        }?.toList().orEmpty()
+        if (validFiles.isEmpty()) return@withContext emptyList()
+
+        val activeName = resolveActiveFileName(validFiles)
+        validFiles
+            .sortedWith(
+                compareByDescending<File> { WhisperModelTier.fromFileName(it.name)?.qualityRank ?: 0 }
+                    .thenBy { it.name.lowercase() },
+            )
+            .map { file ->
+                val tier = WhisperModelTier.fromFileName(file.name)
+                InstalledWhisperModel(
+                    fileName = file.name,
+                    displayName = tier?.displayName ?: file.name.removeSuffix(".bin"),
+                    sizeBytes = file.length(),
+                    tier = tier,
+                    isActive = file.name == activeName,
+                )
+            }
+    }
+
+    suspend fun getActiveModelFile(): File? = withContext(ioDispatcher) {
+        val dir = modelsDirProvider()
+
+        val persistedName = preferences.activeModelFileName
+        if (persistedName != null && isSafeFileName(persistedName)) {
+            val candidate = File(dir, persistedName)
+            if (isValidModelFile(candidate)) return@withContext candidate
+        }
+
+        // Check installed valid models (highest quality first)
+        val installed = listValidModelFiles(dir)
+        if (installed.isNotEmpty()) {
+            val best = pickBestModel(installed)
+            preferences.activeModelFileName = best.name
+            return@withContext best
+        }
 
         // Auto-extract bundled asset once if present in APK
+        val preferred = File(dir, DEFAULT_MODEL_NAME)
         val extracted = extractBundledAssetIfPresent(preferred)
-        if (extracted != null && isValidModelFile(extracted)) return@withContext extracted
-
-        if (dir.exists() && dir.isDirectory) {
-            val anyModel = dir.listFiles { f ->
-                f.isFile && f.name.endsWith(".bin", ignoreCase = true) && isValidModelFile(f)
-            }?.sortedBy { it.name }?.firstOrNull()
-            if (anyModel != null) return@withContext anyModel
+        if (extracted != null && isValidModelFile(extracted)) {
+            preferences.activeModelFileName = extracted.name
+            return@withContext extracted
         }
+
         null
+    }
+
+    suspend fun getReadyModelFile(): File? = getActiveModelFile()
+
+    suspend fun setActiveModel(fileName: String): Boolean = withContext(ioDispatcher) {
+        if (!isSafeFileName(fileName)) return@withContext false
+        val target = File(modelsDirProvider(), fileName)
+        if (!isValidModelFile(target)) return@withContext false
+        preferences.activeModelFileName = target.name
+        true
+    }
+
+    suspend fun deleteModel(fileName: String): Boolean = withContext(ioDispatcher) {
+        if (!isSafeFileName(fileName)) return@withContext false
+        val dir = modelsDirProvider()
+        val target = File(dir, fileName)
+        if (!target.exists() || !target.isFile) return@withContext false
+
+        val deleted = target.delete()
+        if (deleted && preferences.activeModelFileName == fileName) {
+            val remaining = listValidModelFiles(dir)
+            preferences.activeModelFileName = if (remaining.isNotEmpty()) {
+                pickBestModel(remaining).name
+            } else {
+                null
+            }
+        }
+        deleted
     }
 
     suspend fun importLocalModel(
         uri: Uri,
         displayName: String? = null,
     ): File = withContext(ioDispatcher) {
+        val streamProvider = openContentStream ?: error("ContentResolver unavailable")
         val dir = ensureModelsDir()
         val safeName = sanitizeModelName(displayName ?: DEFAULT_MODEL_NAME)
         val destFile = File(dir, safeName)
         val tempFile = File(dir, "$safeName.tmp")
 
         try {
-            val input = context.contentResolver.openInputStream(uri)
-                ?: error("Could not open selected model file")
+            val input = streamProvider(uri) ?: error("Could not open selected model file")
             input.use { src ->
                 FileOutputStream(tempFile).use { dst ->
                     val buffer = ByteArray(COPY_BUFFER_BYTES)
@@ -74,6 +151,7 @@ class WhisperModelManager(
                 error("Selected file is too small to be a valid Whisper model")
             }
             replaceAtomically(tempFile, destFile)
+            preferences.activeModelFileName = destFile.name
             destFile
         } catch (e: Exception) {
             tempFile.delete()
@@ -81,16 +159,17 @@ class WhisperModelManager(
         }
     }
 
-    suspend fun downloadSmallModel(
+    suspend fun downloadModel(
+        tier: WhisperModelTier,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
     ): File = withContext(ioDispatcher) {
         val dir = ensureModelsDir()
-        val destFile = File(dir, DEFAULT_MODEL_NAME)
-        val tempFile = File(dir, "$DEFAULT_MODEL_NAME.tmp")
+        val destFile = File(dir, tier.fileName)
+        val tempFile = File(dir, "${tier.fileName}.tmp")
 
         var connection: HttpURLConnection? = null
         try {
-            connection = (URL(SMALL_MODEL_URL).openConnection() as HttpURLConnection).apply {
+            connection = (URL(tier.url).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = true
                 connectTimeout = 20_000
                 readTimeout = 30_000
@@ -124,6 +203,9 @@ class WhisperModelManager(
                 error("Downloaded model file appears incomplete")
             }
             replaceAtomically(tempFile, destFile)
+            if (preferences.activeModelFileName == null) {
+                preferences.activeModelFileName = destFile.name
+            }
             destFile
         } catch (e: Exception) {
             tempFile.delete()
@@ -133,12 +215,40 @@ class WhisperModelManager(
         }
     }
 
+    suspend fun downloadSmallModel(
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+    ): File = downloadModel(WhisperModelTier.SMALL_Q5_1, onProgress)
+
+    private fun resolveActiveFileName(validFiles: List<File>): String {
+        val persisted = preferences.activeModelFileName
+        if (persisted != null && validFiles.any { it.name == persisted }) {
+            return persisted
+        }
+        val best = pickBestModel(validFiles)
+        preferences.activeModelFileName = best.name
+        return best.name
+    }
+
+    private fun listValidModelFiles(dir: File): List<File> {
+        if (!dir.exists() || !dir.isDirectory) return emptyList()
+        return dir.listFiles { file ->
+            file.isFile && file.name.endsWith(".bin", ignoreCase = true) && isValidModelFile(file)
+        }?.toList().orEmpty()
+    }
+
+    private fun pickBestModel(files: List<File>): File =
+        files.sortedWith(
+            compareByDescending<File> { WhisperModelTier.fromFileName(it.name)?.qualityRank ?: 0 }
+                .thenBy { it.name.lowercase() },
+        ).first()
+
     private fun extractBundledAssetIfPresent(destFile: File): File? {
+        val opener = openAssetStream ?: return null
         val assetPath = "$MODELS_DIR_NAME/$DEFAULT_MODEL_NAME"
         return runCatching {
             val dir = ensureModelsDir()
             val tempFile = File(dir, "$DEFAULT_MODEL_NAME.tmp")
-            context.assets.open(assetPath).use { src ->
+            opener(assetPath).use { src ->
                 FileOutputStream(tempFile).use { dst ->
                     src.copyTo(dst)
                     dst.flush()
@@ -151,7 +261,7 @@ class WhisperModelManager(
     }
 
     private fun ensureModelsDir(): File {
-        val dir = modelsDir
+        val dir = modelsDirProvider()
         if (!dir.exists() && !dir.mkdirs()) {
             error("Failed to create models directory: ${dir.absolutePath}")
         }
@@ -159,7 +269,14 @@ class WhisperModelManager(
     }
 
     private fun isValidModelFile(file: File): Boolean =
-        file.exists() && file.isFile && file.length() >= MIN_MODEL_SIZE_BYTES
+        file.exists() && file.isFile && file.length() >= minValidSizeBytes
+
+    private fun isSafeFileName(fileName: String): Boolean =
+        fileName.isNotBlank() &&
+            !fileName.contains('/') &&
+            !fileName.contains('\\') &&
+            fileName != "." &&
+            fileName != ".."
 
     private fun replaceAtomically(tempFile: File, destFile: File) {
         if (destFile.exists()) destFile.delete()
@@ -177,9 +294,21 @@ class WhisperModelManager(
     companion object {
         const val DEFAULT_MODEL_NAME = "ggml-small-q5_1.bin"
         private const val MODELS_DIR_NAME = "models"
-        private const val SMALL_MODEL_URL =
-            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin"
         private const val COPY_BUFFER_BYTES = 64 * 1024
         private const val MIN_MODEL_SIZE_BYTES = 1024L * 1024L // 1 MB sanity floor
+
+        internal fun forDirectoryForTest(
+            modelsDir: File,
+            preferences: WhisperPreferences,
+            ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+            minValidSizeBytes: Long = 1L,
+        ): WhisperModelManager = WhisperModelManager(
+            modelsDirProvider = { modelsDir },
+            preferences = preferences,
+            openAssetStream = null,
+            openContentStream = null,
+            ioDispatcher = ioDispatcher,
+            minValidSizeBytes = minValidSizeBytes,
+        )
     }
 }

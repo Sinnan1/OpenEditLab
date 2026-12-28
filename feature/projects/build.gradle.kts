@@ -24,7 +24,9 @@ android {
 dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:engine"))
+    implementation(project(":core:lyrics"))
 
+    implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.kotlinx.coroutines.android)

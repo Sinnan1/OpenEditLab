@@ -9,6 +9,7 @@ import com.yourorg.appname.core.engine.MediaMetadataReader
 import com.yourorg.appname.core.engine.ProjectRepository
 import com.yourorg.appname.core.lyrics.LyricsGenerationProgress
 import com.yourorg.appname.core.lyrics.OfflineLyricsGenerator
+import com.yourorg.appname.core.lyrics.WhisperModelTier
 import com.yourorg.appname.core.model.AdjustmentParams
 import com.yourorg.appname.core.model.AspectRatio
 import com.yourorg.appname.core.model.EffectNode
@@ -36,6 +37,7 @@ class EditorViewModel(
     private val projectRepository: ProjectRepository,
     private val metadataReader: MediaMetadataReader,
     private val lyricsGenerator: OfflineLyricsGenerator? = null,
+    private val recommendedModelTier: WhisperModelTier = WhisperModelTier.SMALL_Q5_1,
     private val clockEpochMs: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
 ) : ViewModel() {
@@ -45,7 +47,13 @@ class EditorViewModel(
     private var lyricsJob: Job? = null
     private var hasUnsavedChanges = false
 
-    private val _uiState = MutableStateFlow(EditorUiState(isLoading = true))
+    private val _uiState = MutableStateFlow(
+        EditorUiState(
+            isLoading = true,
+            recommendedModelTier = recommendedModelTier,
+            useDtwTiming = lyricsGenerator?.preferences?.useAccurateDtw ?: false,
+        ),
+    )
     val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
 
     init {
@@ -53,11 +61,26 @@ class EditorViewModel(
         refreshModelStatus()
     }
 
-    private fun refreshModelStatus() {
+    fun refreshModelStatus() {
         val generator = lyricsGenerator ?: return
         viewModelScope.launch {
-            val modelName = runCatching { generator.modelManager.getReadyModelFile()?.name }.getOrNull()
-            _uiState.update { it.copy(modelReadyName = modelName) }
+            val installed = runCatching { generator.modelManager.listInstalledModels() }
+                .getOrDefault(emptyList())
+            val activeName = installed.firstOrNull { it.isActive }?.fileName
+                ?: runCatching { generator.modelManager.getActiveModelFile()?.name }.getOrNull()
+            val refreshedList = if (installed.isEmpty() && activeName != null) {
+                runCatching { generator.modelManager.listInstalledModels() }.getOrDefault(emptyList())
+            } else {
+                installed
+            }
+            val useDtw = generator.preferences.useAccurateDtw
+            _uiState.update {
+                it.copy(
+                    installedModels = refreshedList,
+                    modelReadyName = activeName,
+                    useDtwTiming = useDtw,
+                )
+            }
         }
     }
 
@@ -294,10 +317,30 @@ class EditorViewModel(
     }
 
     fun onToggleUseDtwTiming() {
-        _uiState.update { it.copy(useDtwTiming = !it.useDtwTiming) }
+        val next = !_uiState.value.useDtwTiming
+        lyricsGenerator?.preferences?.useAccurateDtw = next
+        _uiState.update { it.copy(useDtwTiming = next) }
     }
 
-    fun onDownloadSmallModel() {
+    fun onSelectActiveModel(fileName: String) {
+        val generator = lyricsGenerator ?: return
+        viewModelScope.launch {
+            val switched = runCatching { generator.modelManager.setActiveModel(fileName) }
+                .getOrDefault(false)
+            if (switched) {
+                val installed = runCatching { generator.modelManager.listInstalledModels() }
+                    .getOrDefault(emptyList())
+                _uiState.update {
+                    it.copy(
+                        installedModels = installed,
+                        modelReadyName = fileName,
+                    )
+                }
+            }
+        }
+    }
+
+    fun onDownloadModel(tier: WhisperModelTier) {
         val generator = lyricsGenerator ?: run {
             _uiState.update {
                 it.copy(lyricGenerationState = LyricGenerationState.Error("Lyrics engine unavailable"))
@@ -307,10 +350,13 @@ class EditorViewModel(
         lyricsJob?.cancel()
         lyricsJob = viewModelScope.launch {
             _uiState.update {
-                it.copy(lyricGenerationState = LyricGenerationState.DownloadingModel(0f))
+                it.copy(
+                    downloadingTier = tier,
+                    lyricGenerationState = LyricGenerationState.DownloadingModel(0f),
+                )
             }
             try {
-                val modelFile = generator.modelManager.downloadSmallModel { downloaded, total ->
+                val modelFile = generator.modelManager.downloadModel(tier) { downloaded, total ->
                     val progress = if (total > 0L) {
                         (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
                     } else {
@@ -320,18 +366,29 @@ class EditorViewModel(
                         it.copy(lyricGenerationState = LyricGenerationState.DownloadingModel(progress))
                     }
                 }
+                val installed = runCatching { generator.modelManager.listInstalledModels() }
+                    .getOrDefault(emptyList())
+                val activeName = installed.firstOrNull { it.isActive }?.fileName ?: modelFile.name
                 _uiState.update {
                     it.copy(
-                        modelReadyName = modelFile.name,
+                        installedModels = installed,
+                        modelReadyName = activeName,
+                        downloadingTier = null,
                         lyricGenerationState = LyricGenerationState.Idle,
-                        snackbarMessage = "Whisper model ready (${modelFile.name})",
+                        snackbarMessage = "Whisper ${tier.shortLabel} ready",
                     )
                 }
             } catch (_: CancellationException) {
-                _uiState.update { it.copy(lyricGenerationState = LyricGenerationState.Idle) }
+                _uiState.update {
+                    it.copy(
+                        downloadingTier = null,
+                        lyricGenerationState = LyricGenerationState.Idle,
+                    )
+                }
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
+                        downloadingTier = null,
                         lyricGenerationState = LyricGenerationState.Error(
                             e.localizedMessage ?: "Failed to download Whisper model",
                         ),
@@ -341,17 +398,27 @@ class EditorViewModel(
         }
     }
 
+    fun onDownloadSmallModel() {
+        onDownloadModel(WhisperModelTier.SMALL_Q5_1)
+    }
+
     fun onImportModelUri(uri: Uri, displayName: String? = null) {
         val generator = lyricsGenerator ?: return
         lyricsJob?.cancel()
         lyricsJob = viewModelScope.launch {
             _uiState.update {
-                it.copy(lyricGenerationState = LyricGenerationState.DownloadingModel(0f))
+                it.copy(
+                    downloadingTier = null,
+                    lyricGenerationState = LyricGenerationState.DownloadingModel(0f),
+                )
             }
             try {
                 val modelFile = generator.modelManager.importLocalModel(uri, displayName)
+                val installed = runCatching { generator.modelManager.listInstalledModels() }
+                    .getOrDefault(emptyList())
                 _uiState.update {
                     it.copy(
+                        installedModels = installed,
                         modelReadyName = modelFile.name,
                         lyricGenerationState = LyricGenerationState.Idle,
                         snackbarMessage = "Imported model ${modelFile.name}",
@@ -393,7 +460,7 @@ class EditorViewModel(
                 val cues = generator.generateLyrics(
                     project = currentProject,
                     languageCode = languageCode,
-                    useDtw = useDtw,
+                    useDtwOverride = useDtw,
                     onProgress = { progress ->
                         val mapped = when (progress) {
                             is LyricsGenerationProgress.ExtractingAudio ->
@@ -446,6 +513,7 @@ class EditorViewModel(
         lyricsJob = null
         _uiState.update {
             it.copy(
+                downloadingTier = null,
                 lyricGenerationState = LyricGenerationState.Idle,
                 streamingLyricCues = emptyList(),
             )
@@ -627,6 +695,7 @@ class EditorViewModel(
             projectRepository: ProjectRepository,
             metadataReader: MediaMetadataReader,
             lyricsGenerator: OfflineLyricsGenerator? = null,
+            recommendedModelTier: WhisperModelTier = WhisperModelTier.SMALL_Q5_1,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -638,6 +707,7 @@ class EditorViewModel(
                     projectRepository = projectRepository,
                     metadataReader = metadataReader,
                     lyricsGenerator = lyricsGenerator,
+                    recommendedModelTier = recommendedModelTier,
                 ) as T
             }
         }

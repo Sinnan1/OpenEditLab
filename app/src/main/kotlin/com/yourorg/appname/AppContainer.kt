@@ -6,7 +6,9 @@ import com.yourorg.appname.core.engine.FileProjectRepository
 import com.yourorg.appname.core.engine.MediaMetadataReader
 import com.yourorg.appname.core.engine.ProjectRepository
 import com.yourorg.appname.core.lyrics.OfflineLyricsGenerator
+import com.yourorg.appname.core.lyrics.SharedPrefsWhisperPreferences
 import com.yourorg.appname.core.lyrics.WhisperModelManager
+import com.yourorg.appname.core.lyrics.WhisperPreferences
 
 /** Manual application-scoped dependency container (zero DI framework overhead). */
 class AppContainer(applicationContext: Context) {
@@ -16,9 +18,16 @@ class AppContainer(applicationContext: Context) {
     val metadataReader: MediaMetadataReader =
         AndroidMediaMetadataReader(applicationContext)
 
+    val whisperPreferences: WhisperPreferences =
+        SharedPrefsWhisperPreferences(applicationContext)
+
     val whisperModelManager: WhisperModelManager =
-        WhisperModelManager(applicationContext)
+        WhisperModelManager(applicationContext, whisperPreferences)
 
     val offlineLyricsGenerator: OfflineLyricsGenerator =
-        OfflineLyricsGenerator(applicationContext, whisperModelManager)
+        OfflineLyricsGenerator(
+            context = applicationContext,
+            preferences = whisperPreferences,
+            modelManager = whisperModelManager,
+        )
 }

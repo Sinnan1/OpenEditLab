@@ -36,7 +36,7 @@ internal object WhisperNative {
     external fun initContext(
         modelPath: String,
         useFlashAttn: Boolean,
-        enableDtwSmall: Boolean,
+        dtwPreset: Int,
     ): Long
 
     external fun transcribe(

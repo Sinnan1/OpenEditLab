@@ -1,5 +1,7 @@
 package com.yourorg.appname.feature.editor
 
+import android.app.ActivityManager
+import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -88,6 +90,8 @@ import com.yourorg.appname.core.engine.MediaUriHelper
 import com.yourorg.appname.core.engine.PreviewController
 import com.yourorg.appname.core.engine.ProjectRepository
 import com.yourorg.appname.core.engine.ThumbnailExtractor
+import com.yourorg.appname.core.lyrics.CpuTopology
+import com.yourorg.appname.core.lyrics.DeviceTierRecommender
 import com.yourorg.appname.core.lyrics.OfflineLyricsGenerator
 import com.yourorg.appname.core.model.AspectRatio
 import com.yourorg.appname.core.model.LyricCue
@@ -135,9 +139,25 @@ fun EditorShellScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val recommendedModelTier = remember(context) {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val memInfo = ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(memInfo)
+        DeviceTierRecommender.recommend(
+            totalRamBytes = memInfo.totalMem,
+            fastCoreCount = CpuTopology.recommendedThreadCount(),
+            supportsV82 = CpuTopology.supportsV82OnDevice(),
+        )
+    }
     val viewModel: EditorViewModel = viewModel(
         key = projectId,
-        factory = EditorViewModel.factory(projectId, repository, metadataReader, lyricsGenerator),
+        factory = EditorViewModel.factory(
+            projectId = projectId,
+            projectRepository = repository,
+            metadataReader = metadataReader,
+            lyricsGenerator = lyricsGenerator,
+            recommendedModelTier = recommendedModelTier,
+        ),
     )
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -360,6 +380,10 @@ fun EditorShellScreen(
         }
     }
 
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshModelStatus()
+    }
+
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         previewController.pause()
         viewModel.flushSave()
@@ -499,6 +523,9 @@ fun EditorShellScreen(
                 showLyricsDrawer -> {
                     LyricsDrawer(
                         modelReadyName = uiState.modelReadyName,
+                        installedModels = uiState.installedModels,
+                        recommendedModelTier = uiState.recommendedModelTier,
+                        downloadingTier = uiState.downloadingTier,
                         selectedLanguageCode = uiState.selectedLanguageCode,
                         useDtwTiming = uiState.useDtwTiming,
                         generationState = uiState.lyricGenerationState,
@@ -506,7 +533,8 @@ fun EditorShellScreen(
                         streamingCues = uiState.streamingLyricCues,
                         onSelectLanguage = viewModel::onSelectLanguage,
                         onToggleUseDtw = viewModel::onToggleUseDtwTiming,
-                        onDownloadModel = viewModel::onDownloadSmallModel,
+                        onSelectActiveModel = viewModel::onSelectActiveModel,
+                        onDownloadTier = viewModel::onDownloadModel,
                         onImportLocalModel = {
                             pickModelLauncher.launch(arrayOf("application/octet-stream", "*/*"))
                         },

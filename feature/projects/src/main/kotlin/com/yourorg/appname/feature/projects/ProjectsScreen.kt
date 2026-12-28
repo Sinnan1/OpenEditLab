@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MovieCreation
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -80,6 +81,7 @@ private val ProjectsDanger = Color(0xFFFF5C5C)
 fun ProjectsScreen(
     viewModel: ProjectsViewModel,
     onOpenProject: (String) -> Unit,
+    onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -106,12 +108,13 @@ fun ProjectsScreen(
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp),
         ) {
-            // Top bar: clean app title only
+            // Top bar: clean app title + Settings gear
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
                     text = "APP_NAME",
@@ -120,6 +123,13 @@ fun ProjectsScreen(
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.2.sp,
                 )
+                IconButton(onClick = onOpenSettings) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "Settings",
+                        tint = ProjectsTextPrimary,
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(8.dp))

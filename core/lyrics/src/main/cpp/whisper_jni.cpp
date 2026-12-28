@@ -165,7 +165,7 @@ Java_com_yourorg_appname_core_lyrics_WhisperNative_initContext(
         jobject /*thiz*/,
         jstring model_path,
         jboolean use_flash_attn,
-        jboolean enable_dtw_small) {
+        jint dtw_preset) {
     if (model_path == nullptr) {
         return 0L;
     }
@@ -179,19 +179,29 @@ Java_com_yourorg_appname_core_lyrics_WhisperNative_initContext(
 
     // In whisper.cpp, flash_attn = true silently disables dtw_token_timestamps,
     // so keep them strictly mutually exclusive.
-    if (enable_dtw_small == JNI_TRUE) {
+    if (dtw_preset > 0) {
         cparams.flash_attn = false;
         cparams.dtw_token_timestamps = true;
-        cparams.dtw_aheads_preset = WHISPER_AHEADS_SMALL;
+        switch (dtw_preset) {
+            case 1:
+                cparams.dtw_aheads_preset = WHISPER_AHEADS_TINY;
+                break;
+            case 2:
+                cparams.dtw_aheads_preset = WHISPER_AHEADS_BASE;
+                break;
+            default:
+                cparams.dtw_aheads_preset = WHISPER_AHEADS_SMALL;
+                break;
+        }
     } else {
         cparams.flash_attn = (use_flash_attn == JNI_TRUE);
         cparams.dtw_token_timestamps = false;
     }
 
-    LOGI("Initializing whisper.cpp context: %s (flash_attn=%d, dtw_small=%d)",
+    LOGI("Initializing whisper.cpp context: %s (flash_attn=%d, dtw_preset=%d)",
          path_cstr,
          cparams.flash_attn ? 1 : 0,
-         cparams.dtw_token_timestamps ? 1 : 0);
+         static_cast<int>(dtw_preset));
 
     struct whisper_context * ctx = whisper_init_from_file_with_params(path_cstr, cparams);
     env->ReleaseStringUTFChars(model_path, path_cstr);
