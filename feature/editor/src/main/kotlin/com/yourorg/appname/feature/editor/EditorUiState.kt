@@ -45,6 +45,7 @@ data class EditorUiState(
     val selectedLanguageCode: String = "auto",
     val selectedAudioSource: AudioTranscriptionSource = AudioTranscriptionSource.TIMELINE_MIX,
     val musicModeEnabled: Boolean = false,
+    val isDetectingBeats: Boolean = false,
     val useDtwTiming: Boolean = false,
     val streamingLyricCues: List<LyricCue> = emptyList(),
     val availableFonts: List<FontSpec> = FontRegistry.builtInFonts(),

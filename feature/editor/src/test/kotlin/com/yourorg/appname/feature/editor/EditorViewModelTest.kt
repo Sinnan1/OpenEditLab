@@ -591,6 +591,57 @@ class EditorViewModelTest {
         assertEquals(27_600_000L, redone.trimEndUs)
     }
 
+    @Test
+    fun toggleBeatAtPlayheadAndClearBeatsSupportUndoRedo() = runTest {
+        val repo = createSeededRepo(emptyProject())
+        val metadataReader = FakeMediaMetadataReader(
+            map = mapOf("file:///v1.mp4" to VideoClipMetadata(10_000_000L, 1080, 1920, 0, false)),
+            audioMap = mapOf("file:///song.m4a" to AudioClipMetadata(30_000_000L, "song.m4a")),
+        )
+        var nextId = 1
+        val viewModel = EditorViewModel(
+            projectId = "proj-1",
+            projectRepository = repo,
+            metadataReader = metadataReader,
+            clockEpochMs = { 14_000L },
+            idGenerator = { "id-${nextId++}" },
+        )
+        advanceUntilIdle()
+
+        viewModel.onImportVideoUris(listOf("file:///v1.mp4"))
+        advanceUntilIdle()
+        viewModel.onImportAudioUri("file:///song.m4a", displayName = "Song", insertPositionUs = 0L)
+        advanceUntilIdle()
+
+        val audioId = viewModel.uiState.value.selectedAudioClipId!!
+        // Slip to start at 5s inside source
+        viewModel.onSlipAudioClipSource(audioId, 5_000_000L)
+        advanceUntilIdle()
+
+        // Toggle beat at timeline 2s -> source timestamp 7s
+        viewModel.onToggleBeatAtPlayhead(audioId, 2_000_000L)
+        advanceUntilIdle()
+        assertEquals(listOf(7_000_000L), viewModel.uiState.value.project!!.audioClips.single().beatMarkersUs)
+
+        // Toggle near timeline 2.05s -> removes existing 7s dot
+        viewModel.onToggleBeatAtPlayhead(audioId, 2_050_000L)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.project!!.audioClips.single().beatMarkersUs.isEmpty())
+
+        // Undo restores the 7s marker
+        viewModel.onUndo()
+        advanceUntilIdle()
+        assertEquals(listOf(7_000_000L), viewModel.uiState.value.project!!.audioClips.single().beatMarkersUs)
+
+        // Clear removes all markers; Undo restores
+        viewModel.onClearBeats(audioId)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.project!!.audioClips.single().beatMarkersUs.isEmpty())
+        viewModel.onUndo()
+        advanceUntilIdle()
+        assertEquals(listOf(7_000_000L), viewModel.uiState.value.project!!.audioClips.single().beatMarkersUs)
+    }
+
     private class FakeMediaMetadataReader(
         private val map: Map<String, VideoClipMetadata>,
         private val audioMap: Map<String, AudioClipMetadata> = emptyMap(),

@@ -52,10 +52,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
@@ -96,6 +98,8 @@ private val LyricPillBg = Color(0xFF0E3F4B)
 private val LyricPillBorder = Color(0xFF00D1FF)
 private val AudioPillBg = Color(0xFF124438)
 private val AudioPillBorder = Color(0xFF1FD6A0)
+private val BeatDotYellow = Color(0xFFFFD43B)
+private val BeatDotHalo = Color(0xCC0A0A0C)
 
 private val RULER_HEIGHT = 24.dp
 private val VIDEO_TRACK_HEIGHT = 56.dp
@@ -166,6 +170,7 @@ fun FilmstripTimeline(
     val selectedTextOverlayId = (selection as? TimelineSelection.TextOverlaySelection)?.overlayId
 
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val densityValue = density.density
     val minPxPerSec = remember(densityValue) { TimelineGeometry.minPxPerSec(densityValue) }
     val maxPxPerSec = remember(densityValue) { TimelineGeometry.maxPxPerSec(densityValue) }
@@ -185,6 +190,7 @@ fun FilmstripTimeline(
     var lastSeekDispatchMs by remember { mutableLongStateOf(0L) }
     var activeTrim by remember { mutableStateOf<ActiveTrimState?>(null) }
     var activeLayerDrag by remember { mutableStateOf<ActiveLayerDragState?>(null) }
+    var snappedBeatUs by remember { mutableStateOf<Long?>(null) }
 
     val isInteractingWithItem = activeTrim != null || activeLayerDrag != null
 
@@ -211,6 +217,22 @@ fun FilmstripTimeline(
     }
     val effectiveTotalDurationUs = remember(displayClips) {
         displayClips.sumOf { it.trimmedDurationUs }
+    }
+    val timelineBoundUs = remember(effectiveTotalDurationUs) {
+        TimelineGeometry.computeTimelineBoundUs(effectiveTotalDurationUs)
+    }
+    val timelineBeatMarkersUs = remember(audioClips, timelineBoundUs) {
+        TimelineGeometry.resolveTimelineBeatMarkersUs(audioClips, timelineBoundUs)
+    }
+    val latestBeatMarkers by rememberUpdatedState(timelineBeatMarkersUs)
+
+    fun maybeSnapToBeat(rawUs: Long): Long {
+        val snapped = TimelineGeometry.snapToNearestBeatUs(rawUs, latestBeatMarkers)
+        if (snapped != null && snapped != snappedBeatUs) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+        snappedBeatUs = snapped
+        return snapped ?: rawUs
     }
 
     // Group audio clips by laneIndex for multi-lane rendering
@@ -279,10 +301,12 @@ fun FilmstripTimeline(
             }
         } else if (wasScrollingByUser) {
             wasScrollingByUser = false
-            val finalUs = TimelineGeometry.pxToTimeUs(scrollState.value.toFloat(), latestPxPerSec)
+            val rawFinalUs = TimelineGeometry.pxToTimeUs(scrollState.value.toFloat(), latestPxPerSec)
                 .coerceIn(0L, latestTotalDurationUs.coerceAtLeast(0L))
+            val finalUs = maybeSnapToBeat(rawFinalUs).coerceIn(0L, latestTotalDurationUs.coerceAtLeast(0L))
             latestOnSeek(finalUs)
             latestOnScrubPosition(null)
+            snappedBeatUs = null
         }
     }
 
@@ -298,12 +322,6 @@ fun FilmstripTimeline(
                 isProgrammaticScroll = false
             }
         }
-    }
-
-    // Timeline extent is strictly bounded by the main video track duration so long
-    // audio tracks (e.g. 285s on an 11.6s video) never let the playhead scroll past the end.
-    val timelineBoundUs = remember(effectiveTotalDurationUs) {
-        TimelineGeometry.computeTimelineBoundUs(effectiveTotalDurationUs)
     }
 
     BoxWithConstraints(
@@ -436,16 +454,36 @@ fun FilmstripTimeline(
                                         if (latestIsPlaying) latestOnPause()
                                     },
                                     onTrimDrag = { edge, preview ->
+                                        val rawCutUs = if (edge == TrimEdge.LEFT) {
+                                            layout.startUs + (preview.trimStartUs - originalClip.trimStartUs)
+                                        } else {
+                                            layout.startUs + (preview.trimEndUs - preview.trimStartUs)
+                                        }
+                                        val snappedCut = maybeSnapToBeat(rawCutUs)
+                                        val adjustedPreview = if (snappedCut != rawCutUs) {
+                                            val snapDeltaUs = snappedCut - rawCutUs
+                                            TimelineGeometry.computeTrimPreview(
+                                                clip = originalClip,
+                                                edge = edge,
+                                                deltaUs = if (edge == TrimEdge.LEFT) {
+                                                    (preview.trimStartUs - originalClip.trimStartUs) + snapDeltaUs
+                                                } else {
+                                                    (preview.trimEndUs - originalClip.trimEndUs) + snapDeltaUs
+                                                },
+                                            )
+                                        } else {
+                                            preview
+                                        }
                                         activeTrim = ActiveTrimState(
                                             clipId = originalClip.id,
                                             edge = edge,
-                                            previewStartUs = preview.trimStartUs,
-                                            previewEndUs = preview.trimEndUs,
+                                            previewStartUs = adjustedPreview.trimStartUs,
+                                            previewEndUs = adjustedPreview.trimEndUs,
                                         )
                                         val cutOffsetUs = if (edge == TrimEdge.LEFT) {
                                             layout.startUs
                                         } else {
-                                            layout.startUs + (preview.trimEndUs - preview.trimStartUs)
+                                            layout.startUs + (adjustedPreview.trimEndUs - adjustedPreview.trimStartUs)
                                         }
                                         latestOnScrubPosition(cutOffsetUs)
                                         val now = System.currentTimeMillis()
@@ -457,6 +495,7 @@ fun FilmstripTimeline(
                                     onTrimDragEnd = {
                                         val committed = activeTrim
                                         activeTrim = null
+                                        snappedBeatUs = null
                                         latestOnScrubPosition(null)
                                         if (committed != null) {
                                             onTrimClip(
@@ -468,6 +507,7 @@ fun FilmstripTimeline(
                                     },
                                     onTrimDragCancel = {
                                         activeTrim = null
+                                        snappedBeatUs = null
                                         latestOnScrubPosition(null)
                                     },
                                     modifier = Modifier
@@ -573,10 +613,12 @@ fun FilmstripTimeline(
                                     val nextEnd: Long
                                     if (edge == TrimEdge.LEFT) {
                                         nextEnd = overlay.endUs
-                                        nextStart = (overlay.startUs + deltaUs).coerceIn(0L, nextEnd - minDur)
+                                        val rawStart = (overlay.startUs + deltaUs).coerceIn(0L, nextEnd - minDur)
+                                        nextStart = maybeSnapToBeat(rawStart).coerceIn(0L, nextEnd - minDur)
                                     } else {
                                         nextStart = overlay.startUs
-                                        nextEnd = (overlay.endUs + deltaUs).coerceAtLeast(nextStart + minDur)
+                                        val rawEnd = (overlay.endUs + deltaUs).coerceAtLeast(nextStart + minDur)
+                                        nextEnd = maybeSnapToBeat(rawEnd).coerceAtLeast(nextStart + minDur)
                                     }
                                     activeLayerDrag = ActiveLayerDragState(
                                         kind = LayerKind.OVERLAY,
@@ -672,10 +714,12 @@ fun FilmstripTimeline(
                                     val nextEnd: Long
                                     if (edge == TrimEdge.LEFT) {
                                         nextEnd = textOverlay.endUs
-                                        nextStart = (textOverlay.startUs + deltaUs).coerceIn(0L, nextEnd - minDur)
+                                        val rawStart = (textOverlay.startUs + deltaUs).coerceIn(0L, nextEnd - minDur)
+                                        nextStart = maybeSnapToBeat(rawStart).coerceIn(0L, nextEnd - minDur)
                                     } else {
                                         nextStart = textOverlay.startUs
-                                        nextEnd = (textOverlay.endUs + deltaUs).coerceAtLeast(nextStart + minDur)
+                                        val rawEnd = (textOverlay.endUs + deltaUs).coerceAtLeast(nextStart + minDur)
+                                        nextEnd = maybeSnapToBeat(rawEnd).coerceAtLeast(nextStart + minDur)
                                     }
                                     activeLayerDrag = ActiveLayerDragState(
                                         kind = LayerKind.TEXT,
@@ -784,81 +828,126 @@ fun FilmstripTimeline(
                                 }
                                 val isSelected = audioClip.id == selectedAudioClipId
 
-                                DraggableLayerPill(
-                                    id = audioClip.id,
-                                    label = audioClip.displayName,
-                                    durationUs = displayDurationUs,
-                                    icon = Icons.Rounded.MusicNote,
-                                    bgColor = AudioPillBg,
-                                    borderColor = if (isSelected) Color.White else AudioPillBorder,
-                                    isSelected = isSelected,
-                                    pxPerSec = pxPerSec,
-                                    onClick = {
-                                        onSelectAudioClip(if (isSelected) null else audioClip.id)
-                                    },
-                                    onBodyDragStart = {
-                                        if (latestIsPlaying) latestOnPause()
-                                        if (!isSelected) onSelectAudioClip(audioClip.id)
-                                    },
-                                    onBodyDrag = { deltaUs ->
-                                        val nextStart = (audioClip.timelineStartUs + deltaUs).coerceAtLeast(0L)
-                                        activeLayerDrag = ActiveLayerDragState(
-                                            kind = LayerKind.AUDIO,
-                                            id = audioClip.id,
-                                            mode = LayerDragMode.MOVE,
-                                            previewTimelineStartUs = nextStart,
-                                            previewTrimStartUs = audioClip.trimStartUs,
-                                            previewTrimEndUs = audioClip.trimEndUs,
-                                        )
-                                    },
-                                    onBodyDragEnd = {
-                                        val committed = activeLayerDrag
-                                        activeLayerDrag = null
-                                        if (committed != null) {
-                                            onMoveAudioClip(committed.id, committed.previewTimelineStartUs)
-                                        }
-                                    },
-                                    onTrimDrag = { edge, deltaUs ->
-                                        val minDur = TimelineOperations.MIN_CLIP_DURATION_US
-                                        val maxSource = audioClip.sourceDurationUs.coerceAtLeast(minDur)
-                                        val nextTrimStart: Long
-                                        val nextTrimEnd: Long
-                                        if (edge == TrimEdge.LEFT) {
-                                            nextTrimEnd = audioClip.trimEndUs.coerceIn(minDur, maxSource)
-                                            nextTrimStart = (audioClip.trimStartUs + deltaUs)
-                                                .coerceIn(0L, nextTrimEnd - minDur)
-                                        } else {
-                                            nextTrimStart = audioClip.trimStartUs.coerceIn(0L, maxSource - minDur)
-                                            nextTrimEnd = (audioClip.trimEndUs + deltaUs)
-                                                .coerceIn(nextTrimStart + minDur, maxSource)
-                                        }
-                                        activeLayerDrag = ActiveLayerDragState(
-                                            kind = LayerKind.AUDIO,
-                                            id = audioClip.id,
-                                            mode = if (edge == TrimEdge.LEFT) LayerDragMode.TRIM_LEFT else LayerDragMode.TRIM_RIGHT,
-                                            previewTimelineStartUs = audioClip.timelineStartUs,
-                                            previewTrimStartUs = nextTrimStart,
-                                            previewTrimEndUs = nextTrimEnd,
-                                        )
-                                    },
-                                    onTrimDragEnd = {
-                                        val committed = activeLayerDrag
-                                        activeLayerDrag = null
-                                        if (committed != null) {
-                                            onTrimAudioClip(
-                                                committed.id,
-                                                committed.previewTrimStartUs,
-                                                committed.previewTrimEndUs,
-                                            )
-                                        }
-                                    },
-                                    onDragCancel = { activeLayerDrag = null },
+                                Box(
                                     modifier = Modifier
                                         .offset(x = leftDp)
                                         .width(widthDp)
                                         .height(LAYER_LANE_HEIGHT)
                                         .zIndex(if (isSelected) 2f else 0f),
-                                )
+                                ) {
+                                    DraggableLayerPill(
+                                        id = audioClip.id,
+                                        label = audioClip.displayName,
+                                        durationUs = displayDurationUs,
+                                        icon = Icons.Rounded.MusicNote,
+                                        bgColor = AudioPillBg,
+                                        borderColor = if (isSelected) Color.White else AudioPillBorder,
+                                        isSelected = isSelected,
+                                        pxPerSec = pxPerSec,
+                                        onClick = {
+                                            onSelectAudioClip(if (isSelected) null else audioClip.id)
+                                        },
+                                        onBodyDragStart = {
+                                            if (latestIsPlaying) latestOnPause()
+                                            if (!isSelected) onSelectAudioClip(audioClip.id)
+                                        },
+                                        onBodyDrag = { deltaUs ->
+                                            val nextStart = (audioClip.timelineStartUs + deltaUs).coerceAtLeast(0L)
+                                            activeLayerDrag = ActiveLayerDragState(
+                                                kind = LayerKind.AUDIO,
+                                                id = audioClip.id,
+                                                mode = LayerDragMode.MOVE,
+                                                previewTimelineStartUs = nextStart,
+                                                previewTrimStartUs = audioClip.trimStartUs,
+                                                previewTrimEndUs = audioClip.trimEndUs,
+                                            )
+                                        },
+                                        onBodyDragEnd = {
+                                            val committed = activeLayerDrag
+                                            activeLayerDrag = null
+                                            if (committed != null) {
+                                                onMoveAudioClip(committed.id, committed.previewTimelineStartUs)
+                                            }
+                                        },
+                                        onTrimDrag = { edge, deltaUs ->
+                                            val minDur = TimelineOperations.MIN_CLIP_DURATION_US
+                                            val maxSource = audioClip.sourceDurationUs.coerceAtLeast(minDur)
+                                            val nextTrimStart: Long
+                                            val nextTrimEnd: Long
+                                            if (edge == TrimEdge.LEFT) {
+                                                nextTrimEnd = audioClip.trimEndUs.coerceIn(minDur, maxSource)
+                                                nextTrimStart = (audioClip.trimStartUs + deltaUs)
+                                                    .coerceIn(0L, nextTrimEnd - minDur)
+                                            } else {
+                                                nextTrimStart = audioClip.trimStartUs.coerceIn(0L, maxSource - minDur)
+                                                nextTrimEnd = (audioClip.trimEndUs + deltaUs)
+                                                    .coerceIn(nextTrimStart + minDur, maxSource)
+                                            }
+                                            activeLayerDrag = ActiveLayerDragState(
+                                                kind = LayerKind.AUDIO,
+                                                id = audioClip.id,
+                                                mode = if (edge == TrimEdge.LEFT) LayerDragMode.TRIM_LEFT else LayerDragMode.TRIM_RIGHT,
+                                                previewTimelineStartUs = audioClip.timelineStartUs,
+                                                previewTrimStartUs = nextTrimStart,
+                                                previewTrimEndUs = nextTrimEnd,
+                                            )
+                                        },
+                                        onTrimDragEnd = {
+                                            val committed = activeLayerDrag
+                                            activeLayerDrag = null
+                                            if (committed != null) {
+                                                onTrimAudioClip(
+                                                    committed.id,
+                                                    committed.previewTrimStartUs,
+                                                    committed.previewTrimEndUs,
+                                                )
+                                            }
+                                        },
+                                        onDragCancel = {
+                                            activeLayerDrag = null
+                                            snappedBeatUs = null
+                                        },
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+
+                                    // Yellow CapCut-style beat dots along bottom edge of the audio pill
+                                    if (audioClip.beatMarkersUs.isNotEmpty()) {
+                                        Canvas(
+                                            modifier = Modifier
+                                                .fillMaxSize(),
+                                        ) {
+                                            val dotY = size.height - 4.dp.toPx()
+                                            val normalRadius = 2.5.dp.toPx()
+                                            val snappedRadius = 4.dp.toPx()
+                                            val haloPad = 1.dp.toPx()
+                                            for (sourceUs in audioClip.beatMarkersUs) {
+                                                if (sourceUs in displayTrimStartUs..displayTrimEndUs) {
+                                                    val timelineUs = displayTimelineStartUs + (sourceUs - displayTrimStartUs)
+                                                    if (timelineUs in clampedAudio.first..clampedAudio.second) {
+                                                        val relPx = TimelineGeometry.timeUsToPx(
+                                                            timelineUs - clampedAudio.first,
+                                                            pxPerSec,
+                                                        )
+                                                        if (relPx in 0f..size.width) {
+                                                            val isSnapped = snappedBeatUs == timelineUs
+                                                            val r = if (isSnapped) snappedRadius else normalRadius
+                                                            drawCircle(
+                                                                color = BeatDotHalo,
+                                                                radius = r + haloPad,
+                                                                center = Offset(relPx, dotY),
+                                                            )
+                                                            drawCircle(
+                                                                color = BeatDotYellow,
+                                                                radius = r,
+                                                                center = Offset(relPx, dotY),
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

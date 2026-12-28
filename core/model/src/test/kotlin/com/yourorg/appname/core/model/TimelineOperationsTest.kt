@@ -439,4 +439,50 @@ class TimelineOperationsTest {
         // No-op returns exact same project
         assertEquals(negative, TimelineOperations.slipAudioClipSource(negative, "a1", 0L))
     }
+
+    @Test
+    fun audioBeatMarkerSetAddRemoveAndClear() {
+        val base = baseProject(listOf(clip("v1", 10_000_000L)))
+        val song = AudioClip(
+            id = "a1",
+            sourceUri = "file:///song.m4a",
+            sourceDurationUs = 10_000_000L,
+            timelineStartUs = 0L,
+            trimStartUs = 0L,
+            trimEndUs = 10_000_000L,
+        )
+        var project = TimelineOperations.addAudioClip(base, song)
+
+        // setAudioBeatMarkers clamps, sorts, and deduplicates within MIN_BEAT_MARKER_SPACING_US (80ms)
+        project = TimelineOperations.setAudioBeatMarkers(
+            project = project,
+            clipId = "a1",
+            markersUs = listOf(2_000_000L, -500_000L, 1_000_000L, 1_050_000L, 12_000_000L),
+            bpm = 120.5f,
+        )
+        val afterSet = project.audioClips.single()
+        assertEquals(listOf(0L, 1_000_000L, 2_000_000L, 10_000_000L), afterSet.beatMarkersUs)
+        assertEquals(120.5f, afterSet.detectedBpm)
+
+        // addAudioBeatMarker inserts new marker and ignores near-duplicate
+        project = TimelineOperations.addAudioBeatMarker(project, "a1", 1_500_000L)
+        assertEquals(
+            listOf(0L, 1_000_000L, 1_500_000L, 2_000_000L, 10_000_000L),
+            project.audioClips.single().beatMarkersUs,
+        )
+        assertEquals(project, TimelineOperations.addAudioBeatMarker(project, "a1", 1_540_000L))
+
+        // removeAudioBeatMarkerNear removes within tolerance and ignores far timestamp
+        assertEquals(project, TimelineOperations.removeAudioBeatMarkerNear(project, "a1", 5_000_000L))
+        project = TimelineOperations.removeAudioBeatMarkerNear(project, "a1", 1_420_000L, toleranceUs = 150_000L)
+        assertEquals(
+            listOf(0L, 1_000_000L, 2_000_000L, 10_000_000L),
+            project.audioClips.single().beatMarkersUs,
+        )
+
+        // clearAudioBeatMarkers clears both markers and bpm
+        project = TimelineOperations.clearAudioBeatMarkers(project, "a1")
+        assertTrue(project.audioClips.single().beatMarkersUs.isEmpty())
+        assertEquals(null, project.audioClips.single().detectedBpm)
+    }
 }

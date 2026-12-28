@@ -50,6 +50,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FlipToBack
 import androidx.compose.material.icons.rounded.FlipToFront
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Opacity
@@ -113,6 +114,7 @@ import com.yourorg.appname.core.engine.ThumbnailExtractor
 import com.yourorg.appname.core.lyrics.CpuTopology
 import com.yourorg.appname.core.lyrics.DeviceTierRecommender
 import com.yourorg.appname.core.lyrics.OfflineLyricsGenerator
+import com.yourorg.appname.core.lyrics.beats.AudioBeatAnalyzer
 import com.yourorg.appname.core.model.AspectRatio
 import com.yourorg.appname.core.model.ImageOverlay
 import com.yourorg.appname.core.model.LyricStyleConfig
@@ -164,6 +166,7 @@ fun EditorShellScreen(
             supportsV82 = CpuTopology.supportsV82OnDevice(),
         )
     }
+    val audioBeatAnalyzer = remember(context) { AudioBeatAnalyzer(context) }
     val viewModel: EditorViewModel = viewModel(
         key = projectId,
         factory = EditorViewModel.factory(
@@ -171,6 +174,7 @@ fun EditorShellScreen(
             projectRepository = repository,
             metadataReader = metadataReader,
             lyricsGenerator = lyricsGenerator,
+            audioBeatAnalyzer = audioBeatAnalyzer,
             fontRegistry = resolvedFontRegistry,
             recommendedModelTier = recommendedModelTier,
         ),
@@ -220,6 +224,7 @@ fun EditorShellScreen(
     var showTextSubDock by remember { mutableStateOf(false) }
     var showVolumeDrawer by remember { mutableStateOf(false) }
     var showAudioOffsetDrawer by remember { mutableStateOf(false) }
+    var showBeatsDrawer by remember { mutableStateOf(false) }
     var showOpacityDrawer by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
     var liveOverlayPreview by remember { mutableStateOf<ImageOverlay?>(null) }
@@ -354,6 +359,7 @@ fun EditorShellScreen(
         showTextEditorDrawer = false
         showVolumeDrawer = false
         showAudioOffsetDrawer = false
+        showBeatsDrawer = false
         showOpacityDrawer = false
     }
 
@@ -434,6 +440,11 @@ fun EditorShellScreen(
         showAudioOffsetDrawer = true
     }
 
+    fun openBeatsDrawer() {
+        closeAllDrawers()
+        showBeatsDrawer = true
+    }
+
     fun openOpacityDrawer() {
         closeAllDrawers()
         showOpacityDrawer = true
@@ -486,6 +497,7 @@ fun EditorShellScreen(
         }
         if (selectedAudioClip == null) {
             showAudioOffsetDrawer = false
+            showBeatsDrawer = false
         }
         if (selectedImageOverlay == null) {
             showOpacityDrawer = false
@@ -955,6 +967,24 @@ fun EditorShellScreen(
                     )
                 }
 
+                showBeatsDrawer && selectedAudioClip != null -> {
+                    BeatsDrawer(
+                        audioClip = selectedAudioClip,
+                        playheadTimelineUs = displayedPositionUs,
+                        isDetecting = uiState.isDetectingBeats,
+                        onAutoGenerate = { density ->
+                            viewModel.onAutoGenerateBeats(selectedAudioClip.id, density)
+                        },
+                        onToggleBeatAtPlayhead = {
+                            viewModel.onToggleBeatAtPlayhead(selectedAudioClip.id, displayedPositionUs)
+                        },
+                        onClearAll = {
+                            viewModel.onClearBeats(selectedAudioClip.id)
+                        },
+                        onDismiss = { showBeatsDrawer = false },
+                    )
+                }
+
                 showOpacityDrawer && selectedImageOverlay != null -> {
                     LayerValueDrawer(
                         title = "Overlay Opacity",
@@ -1040,7 +1070,15 @@ fun EditorShellScreen(
                         },
                         onEditClick = { viewModel.onSelectClipAtPosition(displayedPositionUs) },
                         onEditTextClick = ::openTextEditorForSelected,
-                        onSplitClick = { viewModel.onSplitAtPosition(displayedPositionUs) },
+                        onSplitClick = {
+                            val beats = TimelineGeometry.resolveTimelineBeatMarkersUs(
+                                audioClips = project?.audioClips.orEmpty(),
+                                maxTimelineDurationUs = totalDurationUs,
+                            )
+                            val splitUs = TimelineGeometry.snapToNearestBeatUs(displayedPositionUs, beats)
+                                ?: displayedPositionUs
+                            viewModel.onSplitAtPosition(splitUs)
+                        },
                         onDeleteClick = {
                             when (val sel = uiState.selection) {
                                 is TimelineSelection.VideoClipSelection -> viewModel.onDeleteSelectedClip()
@@ -1052,6 +1090,7 @@ fun EditorShellScreen(
                         },
                         onVolumeClick = ::openVolumeDrawer,
                         onSongPartClick = ::openAudioOffsetDrawer,
+                        onBeatsClick = ::openBeatsDrawer,
                         onOpacityClick = ::openOpacityDrawer,
                         onOverlayForwardClick = {
                             selectedImageOverlay?.let {
@@ -1508,6 +1547,7 @@ private fun EditorToolDock(
     onDeleteClick: () -> Unit,
     onVolumeClick: () -> Unit,
     onSongPartClick: () -> Unit,
+    onBeatsClick: () -> Unit,
     onOpacityClick: () -> Unit,
     onOverlayForwardClick: () -> Unit,
     onOverlayBackClick: () -> Unit,
@@ -1578,6 +1618,11 @@ private fun EditorToolDock(
                     icon = Icons.Rounded.ContentCut,
                     label = "Song Part",
                     onClick = onSongPartClick,
+                )
+                DockToolItem(
+                    icon = Icons.Rounded.GraphicEq,
+                    label = "Beats",
+                    onClick = onBeatsClick,
                 )
                 DockToolItem(
                     icon = Icons.AutoMirrored.Rounded.VolumeUp,

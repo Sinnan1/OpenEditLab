@@ -1,5 +1,6 @@
 package com.yourorg.appname.feature.editor
 
+import com.yourorg.appname.core.model.AudioClip
 import com.yourorg.appname.core.model.TimelineOperations
 import com.yourorg.appname.core.model.VideoClip
 import org.junit.Assert.assertEquals
@@ -125,5 +126,35 @@ class TimelineGeometryTest {
             null,
             TimelineGeometry.clampSpanToTimeline(12_000_000L, 15_000_000L, boundUs),
         )
+    }
+
+    @Test
+    fun resolvesVisibleBeatMarkersAfterSlipAndMoveAndSnapsWithinThreshold() {
+        val audio = AudioClip(
+            id = "a1",
+            sourceUri = "file:///song.m4a",
+            sourceDurationUs = 60_000_000L,
+            timelineStartUs = 1_000_000L,
+            trimStartUs = 10_000_000L,
+            trimEndUs = 25_000_000L,
+            beatMarkersUs = listOf(
+                9_500_000L,  // before trimStart -> hidden
+                10_500_000L, // -> timeline 1.5s
+                12_000_000L, // -> timeline 3.0s
+                22_000_000L, // -> timeline 13.0s (past 10s video end -> clipped)
+            ),
+        )
+
+        val resolved = TimelineGeometry.resolveTimelineBeatMarkersUs(
+            audioClips = listOf(audio),
+            maxTimelineDurationUs = 10_000_000L,
+        )
+        assertEquals(listOf(1_500_000L, 3_000_000L), resolved)
+
+        // Magnetic snap within 60ms
+        assertEquals(1_500_000L, TimelineGeometry.snapToNearestBeatUs(1_545_000L, resolved))
+        assertEquals(3_000_000L, TimelineGeometry.snapToNearestBeatUs(2_940_000L, resolved))
+        // Outside 60ms -> null
+        assertEquals(null, TimelineGeometry.snapToNearestBeatUs(1_600_000L, resolved))
     }
 }

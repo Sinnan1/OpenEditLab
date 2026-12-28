@@ -172,6 +172,8 @@ data class AudioClip(
     val volume: Float = 1f,
     val displayName: String = "Audio",
     val laneIndex: Int = 0,
+    val beatMarkersUs: List<Long> = emptyList(),
+    val detectedBpm: Float? = null,
 ) {
     val trimmedDurationUs: Long
         get() = (trimEndUs - trimStartUs).coerceAtLeast(0L)

@@ -13,6 +13,8 @@ object TimelineOperations {
     const val MAX_LYRIC_Y_NORM: Float = 0.92f
     const val MIN_LYRIC_FONT_SIZE_SP: Float = 14f
     const val MAX_LYRIC_FONT_SIZE_SP: Float = 56f
+    const val MIN_BEAT_MARKER_SPACING_US: Long = 80_000L
+    const val DEFAULT_BEAT_REMOVE_TOLERANCE_US: Long = 150_000L
 
     fun appendClip(project: Project, clip: VideoClip): Project =
         project.copy(videoClips = project.videoClips + clip)
@@ -260,6 +262,97 @@ object TimelineOperations {
         val updated = project.audioClips.filterNot { it.id == clipId }
         if (updated.size == project.audioClips.size) return project
         return project.copy(audioClips = updated)
+    }
+
+    /**
+     * Replaces an audio clip's source-relative beat markers (sorted, clamped to `[0, sourceDurationUs]`,
+     * and deduplicated within [MIN_BEAT_MARKER_SPACING_US]) and optional [bpm].
+     */
+    fun setAudioBeatMarkers(
+        project: Project,
+        clipId: String,
+        markersUs: List<Long>,
+        bpm: Float?,
+    ): Project {
+        val index = project.audioClips.indexOfFirst { it.id == clipId }
+        if (index == -1) return project
+        val clip = project.audioClips[index]
+        val maxSourceUs = clip.sourceDurationUs.coerceAtLeast(0L)
+        val normalized = normalizeBeatMarkers(markersUs, maxSourceUs)
+        val safeBpm = bpm?.takeIf { it > 0f && it.isFinite() }
+        if (clip.beatMarkersUs == normalized && clip.detectedBpm == safeBpm) return project
+        return project.replaceAudioClipAt(
+            index,
+            clip.copy(beatMarkersUs = normalized, detectedBpm = safeBpm),
+        )
+    }
+
+    fun addAudioBeatMarker(
+        project: Project,
+        clipId: String,
+        sourceTimestampUs: Long,
+    ): Project {
+        val index = project.audioClips.indexOfFirst { it.id == clipId }
+        if (index == -1) return project
+        val clip = project.audioClips[index]
+        val maxSourceUs = clip.sourceDurationUs.coerceAtLeast(0L)
+        val candidate = sourceTimestampUs.coerceIn(0L, maxSourceUs)
+        if (clip.beatMarkersUs.any { kotlin.math.abs(it - candidate) < MIN_BEAT_MARKER_SPACING_US }) {
+            return project
+        }
+        val normalized = normalizeBeatMarkers(clip.beatMarkersUs + candidate, maxSourceUs)
+        return project.replaceAudioClipAt(index, clip.copy(beatMarkersUs = normalized))
+    }
+
+    fun removeAudioBeatMarkerNear(
+        project: Project,
+        clipId: String,
+        sourceTimestampUs: Long,
+        toleranceUs: Long = DEFAULT_BEAT_REMOVE_TOLERANCE_US,
+    ): Project {
+        val index = project.audioClips.indexOfFirst { it.id == clipId }
+        if (index == -1) return project
+        val clip = project.audioClips[index]
+        if (clip.beatMarkersUs.isEmpty()) return project
+        val nearestIdx = clip.beatMarkersUs.indices.minByOrNull { i ->
+            kotlin.math.abs(clip.beatMarkersUs[i] - sourceTimestampUs)
+        } ?: return project
+        if (kotlin.math.abs(clip.beatMarkersUs[nearestIdx] - sourceTimestampUs) > toleranceUs) {
+            return project
+        }
+        val remaining = clip.beatMarkersUs.toMutableList().apply { removeAt(nearestIdx) }
+        return project.replaceAudioClipAt(index, clip.copy(beatMarkersUs = remaining))
+    }
+
+    fun clearAudioBeatMarkers(
+        project: Project,
+        clipId: String,
+    ): Project {
+        val index = project.audioClips.indexOfFirst { it.id == clipId }
+        if (index == -1) return project
+        val clip = project.audioClips[index]
+        if (clip.beatMarkersUs.isEmpty() && clip.detectedBpm == null) return project
+        return project.replaceAudioClipAt(
+            index,
+            clip.copy(beatMarkersUs = emptyList(), detectedBpm = null),
+        )
+    }
+
+    private fun normalizeBeatMarkers(
+        markersUs: List<Long>,
+        maxSourceUs: Long,
+    ): List<Long> {
+        if (markersUs.isEmpty()) return emptyList()
+        val sorted = markersUs
+            .map { it.coerceIn(0L, maxSourceUs) }
+            .sorted()
+        val deduped = ArrayList<Long>(sorted.size)
+        for (marker in sorted) {
+            if (deduped.isEmpty() || marker - deduped.last() >= MIN_BEAT_MARKER_SPACING_US) {
+                deduped.add(marker)
+            }
+        }
+        return deduped
     }
 
     // ---- Image overlay layers ----

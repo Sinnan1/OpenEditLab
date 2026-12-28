@@ -11,6 +11,8 @@ import com.yourorg.appname.core.lyrics.AudioTranscriptionSource
 import com.yourorg.appname.core.lyrics.LyricsGenerationProgress
 import com.yourorg.appname.core.lyrics.OfflineLyricsGenerator
 import com.yourorg.appname.core.lyrics.WhisperModelTier
+import com.yourorg.appname.core.lyrics.beats.AudioBeatAnalyzer
+import com.yourorg.appname.core.lyrics.beats.BeatDensity
 import com.yourorg.appname.core.model.AdjustmentParams
 import com.yourorg.appname.core.model.AspectRatio
 import com.yourorg.appname.core.model.AudioClip
@@ -43,6 +45,7 @@ class EditorViewModel(
     private val projectRepository: ProjectRepository,
     private val metadataReader: MediaMetadataReader,
     private val lyricsGenerator: OfflineLyricsGenerator? = null,
+    private val audioBeatAnalyzer: AudioBeatAnalyzer? = null,
     private val fontRegistry: FontRegistry? = null,
     private val recommendedModelTier: WhisperModelTier = WhisperModelTier.SMALL_Q5_1,
     private val clockEpochMs: () -> Long = System::currentTimeMillis,
@@ -328,6 +331,88 @@ class EditorViewModel(
     fun onSlipAudioClipSource(clipId: String, newTrimStartUs: Long) {
         val current = _uiState.value.project ?: return
         val updated = TimelineOperations.slipAudioClipSource(current, clipId, newTrimStartUs)
+        if (updated == current) return
+        applyEdit(updated, selection = TimelineSelection.AudioClipSelection(clipId))
+    }
+
+    fun onAutoGenerateBeats(clipId: String, density: BeatDensity) {
+        val analyzer = audioBeatAnalyzer ?: run {
+            _uiState.update { it.copy(snackbarMessage = "Beat detector unavailable") }
+            return
+        }
+        val current = _uiState.value.project ?: return
+        val clip = current.audioClips.firstOrNull { it.id == clipId } ?: return
+        if (_uiState.value.isDetectingBeats) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isDetectingBeats = true) }
+            runCatching {
+                analyzer.analyzeAudioClip(
+                    clip = clip,
+                    maxTimelineDurationUs = current.totalDurationUs,
+                    density = density,
+                )
+            }.onSuccess { result ->
+                val latestProject = _uiState.value.project ?: current
+                val updated = TimelineOperations.setAudioBeatMarkers(
+                    project = latestProject,
+                    clipId = clipId,
+                    markersUs = result.beatTimestampsUs,
+                    bpm = if (result.bpm > 0f) result.bpm else null,
+                )
+                if (updated != latestProject) {
+                    applyEdit(updated, selection = TimelineSelection.AudioClipSelection(clipId))
+                }
+                _uiState.update {
+                    it.copy(
+                        isDetectingBeats = false,
+                        snackbarMessage = if (result.beatTimestampsUs.isEmpty()) {
+                            "No clear beats detected in this section"
+                        } else {
+                            "Detected ${result.beatTimestampsUs.size} beats (${kotlin.math.round(result.bpm).toInt()} BPM)"
+                        },
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isDetectingBeats = false,
+                        snackbarMessage = err.localizedMessage ?: "Beat detection failed",
+                    )
+                }
+            }
+        }
+    }
+
+    fun onToggleBeatAtPlayhead(clipId: String, playheadTimelineUs: Long) {
+        val current = _uiState.value.project ?: return
+        val clip = current.audioClips.firstOrNull { it.id == clipId } ?: return
+        val sourceTimestampUs = clip.trimStartUs + (playheadTimelineUs - clip.timelineStartUs)
+        if (sourceTimestampUs < clip.trimStartUs || sourceTimestampUs > clip.trimEndUs) {
+            _uiState.update { it.copy(snackbarMessage = "Move playhead inside the audio clip") }
+            return
+        }
+        val removed = TimelineOperations.removeAudioBeatMarkerNear(
+            project = current,
+            clipId = clipId,
+            sourceTimestampUs = sourceTimestampUs,
+        )
+        val updated = if (removed != current) {
+            removed
+        } else {
+            TimelineOperations.addAudioBeatMarker(
+                project = current,
+                clipId = clipId,
+                sourceTimestampUs = sourceTimestampUs,
+            )
+        }
+        if (updated == current) return
+        applyEdit(updated, selection = TimelineSelection.AudioClipSelection(clipId))
+    }
+
+    fun onClearBeats(clipId: String) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.clearAudioBeatMarkers(current, clipId)
         if (updated == current) return
         applyEdit(updated, selection = TimelineSelection.AudioClipSelection(clipId))
     }
@@ -824,7 +909,7 @@ class EditorViewModel(
                 val message = when {
                     result.cues.isNotEmpty() -> "Generated ${result.cues.size} lyric line(s)"
                     result.hadRawNonSpeechOutput ->
-                        "Only instrumental music detected in this range — try shifting the audio start point to where vocals begin."
+                        "Only instrumental music detected in this range — try sliding Song Part to where vocals begin."
                     else -> "No speech detected in timeline audio"
                 }
                 _uiState.update {
@@ -1055,6 +1140,7 @@ class EditorViewModel(
             projectRepository: ProjectRepository,
             metadataReader: MediaMetadataReader,
             lyricsGenerator: OfflineLyricsGenerator? = null,
+            audioBeatAnalyzer: AudioBeatAnalyzer? = null,
             fontRegistry: FontRegistry? = null,
             recommendedModelTier: WhisperModelTier = WhisperModelTier.SMALL_Q5_1,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
@@ -1068,6 +1154,7 @@ class EditorViewModel(
                     projectRepository = projectRepository,
                     metadataReader = metadataReader,
                     lyricsGenerator = lyricsGenerator,
+                    audioBeatAnalyzer = audioBeatAnalyzer,
                     fontRegistry = fontRegistry,
                     recommendedModelTier = recommendedModelTier,
                 ) as T

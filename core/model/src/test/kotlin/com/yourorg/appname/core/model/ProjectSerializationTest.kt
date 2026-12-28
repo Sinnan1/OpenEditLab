@@ -61,6 +61,8 @@ class ProjectSerializationTest {
                     volume = 0.7f,
                     displayName = "Beat.m4a",
                     laneIndex = 1,
+                    beatMarkersUs = listOf(1_000_000L, 1_500_000L, 2_000_000L),
+                    detectedBpm = 120.0f,
                 ),
             ),
             imageOverlays = listOf(
@@ -192,6 +194,8 @@ class ProjectSerializationTest {
         assertEquals(0, audio.laneIndex)
         assertEquals(3_000_000L, audio.trimmedDurationUs)
         assertEquals(4_000_000L, audio.timelineEndUs)
+        assertTrue(audio.beatMarkersUs.isEmpty())
+        assertEquals(null, audio.detectedBpm)
         assertTrue(decoded.imageOverlays.isEmpty())
     }
 

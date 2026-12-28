@@ -149,6 +149,60 @@ class TimelineAudioExtractor(
         )
     }
 
+    /**
+     * Decodes a single source audio clip window (`[trimStartUs, trimStartUs + durationUs]`)
+     * into 16 kHz mono float samples — shared by Auto-Lyrics and the offline Beat Detector.
+     */
+    suspend fun extractSingleAudioClipWindow(
+        uriString: String,
+        trimStartUs: Long,
+        durationUs: Long,
+    ): ExtractedAudioResult = withContext(ioDispatcher) {
+        val startedMs = SystemClock.elapsedRealtime()
+        val safeDurationUs = durationUs.coerceAtLeast(0L)
+        val expectedSamples = AudioResampler.expectedSamplesForDurationUs(safeDurationUs)
+        if (safeDurationUs <= 0L || expectedSamples <= 0) {
+            return@withContext ExtractedAudioResult(
+                samples = FloatArray(0),
+                peakAmplitude = 0f,
+                videoTrackSamples = 0,
+                audioTrackSamples = 0,
+                decodeDurationMs = 0L,
+            )
+        }
+        val safeStartUs = trimStartUs.coerceAtLeast(0L)
+        val safeEndUs = safeStartUs + safeDurationUs
+        val decoded = runCatching {
+            decodeAudioRangeStreaming(
+                sourceUri = uriString,
+                trimStartUs = safeStartUs,
+                trimEndUs = safeEndUs,
+                expectedSamples = expectedSamples,
+            )
+        }.onFailure { err ->
+            Log.w(TAG, "Failed decoding single audio window ($uriString): ${err.message}")
+        }.getOrNull() ?: FloatArray(0)
+
+        val mix = AudioMixBuffer(expectedSamples)
+        mix.mixIn(decoded, startSample = 0, gain = 1f)
+        val clamped = mix.buildClamped()
+        val peak = AudioMixBuffer.computePeakAmplitude(clamped)
+        val nonSilent = AudioMixBuffer.countNonSilentSamples(clamped)
+        val elapsedMs = SystemClock.elapsedRealtime() - startedMs
+        Log.d(
+            TAG,
+            "Extracted single window uri=$uriString startUs=$safeStartUs durUs=$safeDurationUs " +
+                "samples=${clamped.size} peak=$peak nonSilent=$nonSilent decodeMs=$elapsedMs",
+        )
+        ExtractedAudioResult(
+            samples = clamped,
+            peakAmplitude = peak,
+            videoTrackSamples = 0,
+            audioTrackSamples = nonSilent,
+            decodeDurationMs = elapsedMs,
+        )
+    }
+
     private suspend fun decodeAudioRangeStreaming(
         sourceUri: String,
         trimStartUs: Long,

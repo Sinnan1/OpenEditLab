@@ -1,7 +1,9 @@
 package com.yourorg.appname.feature.editor
 
+import com.yourorg.appname.core.model.AudioClip
 import com.yourorg.appname.core.model.TimelineOperations
 import com.yourorg.appname.core.model.VideoClip
+import kotlin.math.abs
 
 /** Layout geometry of a single video clip along the horizontal timeline axis. */
 data class ClipLayout(
@@ -157,5 +159,52 @@ object TimelineGeometry {
         val clampedEnd = endUs.coerceIn(clampedStart, safeBound)
         if (clampedEnd <= clampedStart) return null
         return clampedStart to clampedEnd
+    }
+
+    const val DEFAULT_BEAT_SNAP_THRESHOLD_US: Long = 60_000L
+
+    /**
+     * Converts source-relative [AudioClip.beatMarkersUs] into visible, sorted,
+     * timeline-relative timestamps bounded strictly to `[0L, maxTimelineDurationUs]`.
+     */
+    fun resolveTimelineBeatMarkersUs(
+        audioClips: List<AudioClip>,
+        maxTimelineDurationUs: Long,
+    ): List<Long> {
+        val safeBound = maxTimelineDurationUs.coerceAtLeast(0L)
+        if (audioClips.isEmpty() || safeBound <= 0L) return emptyList()
+        val result = ArrayList<Long>()
+        for (clip in audioClips) {
+            if (clip.beatMarkersUs.isEmpty()) continue
+            val clipEndSource = clip.trimEndUs.coerceAtLeast(clip.trimStartUs)
+            for (sourceUs in clip.beatMarkersUs) {
+                if (sourceUs in clip.trimStartUs..clipEndSource) {
+                    val timelineUs = clip.timelineStartUs + (sourceUs - clip.trimStartUs)
+                    if (timelineUs in 0L..safeBound) {
+                        result.add(timelineUs)
+                    }
+                }
+            }
+        }
+        return result.sorted()
+    }
+
+    /** Returns the nearest beat marker timestamp within [snapThresholdUs], or `null` if none. */
+    fun snapToNearestBeatUs(
+        targetUs: Long,
+        beatMarkersUs: List<Long>,
+        snapThresholdUs: Long = DEFAULT_BEAT_SNAP_THRESHOLD_US,
+    ): Long? {
+        if (beatMarkersUs.isEmpty() || snapThresholdUs <= 0L) return null
+        var bestMarker: Long? = null
+        var bestDist = Long.MAX_VALUE
+        for (marker in beatMarkersUs) {
+            val dist = abs(marker - targetUs)
+            if (dist <= snapThresholdUs && dist < bestDist) {
+                bestDist = dist
+                bestMarker = marker
+            }
+        }
+        return bestMarker
     }
 }
