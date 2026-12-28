@@ -15,11 +15,19 @@ sealed interface LyricGenerationState {
     data class Error(val message: String) : LyricGenerationState
 }
 
+/** Active selection across all tracks in the multi-track timeline. */
+sealed interface TimelineSelection {
+    data object None : TimelineSelection
+    data class VideoClipSelection(val clipId: String) : TimelineSelection
+    data class AudioClipSelection(val clipId: String) : TimelineSelection
+    data class ImageOverlaySelection(val overlayId: String) : TimelineSelection
+}
+
 /** Immutable UI state for the CapCut-style Editor screen. */
 data class EditorUiState(
     val project: Project? = null,
     val isLoading: Boolean = true,
-    val selectedClipId: String? = null,
+    val selection: TimelineSelection = TimelineSelection.None,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val isImporting: Boolean = false,
@@ -34,4 +42,13 @@ data class EditorUiState(
     val streamingLyricCues: List<LyricCue> = emptyList(),
     val errorMessage: String? = null,
     val snackbarMessage: String? = null,
-)
+) {
+    val selectedClipId: String?
+        get() = (selection as? TimelineSelection.VideoClipSelection)?.clipId
+
+    val selectedAudioClipId: String?
+        get() = (selection as? TimelineSelection.AudioClipSelection)?.clipId
+
+    val selectedImageOverlayId: String?
+        get() = (selection as? TimelineSelection.ImageOverlaySelection)?.overlayId
+}

@@ -62,6 +62,25 @@ data class TextOverlay(
     val colorArgb: Long = 0xFFFFFFFF,
 )
 
+/** Image or PNG overlay placed on the normalized canvas coordinate system. */
+@Serializable
+data class ImageOverlay(
+    val id: String,
+    val sourceUri: String,
+    val displayName: String = "Overlay",
+    val startUs: Long,
+    val endUs: Long,
+    val xNorm: Float = 0.5f,
+    val yNorm: Float = 0.5f,
+    val scale: Float = 0.4f,
+    val rotationDegrees: Float = 0f,
+    val opacity: Float = 1f,
+    val zIndex: Int = 0,
+) {
+    val durationUs: Long
+        get() = (endUs - startUs).coerceAtLeast(0L)
+}
+
 /** Word-level timing token inside a lyric cue. */
 @Serializable
 data class LyricWord(
@@ -111,7 +130,15 @@ data class AudioClip(
     val trimStartUs: Long = 0L,
     val trimEndUs: Long = sourceDurationUs,
     val volume: Float = 1f,
-)
+    val displayName: String = "Audio",
+    val laneIndex: Int = 0,
+) {
+    val trimmedDurationUs: Long
+        get() = (trimEndUs - trimStartUs).coerceAtLeast(0L)
+
+    val timelineEndUs: Long
+        get() = timelineStartUs + trimmedDurationUs
+}
 
 /** Root immutable project document persisted as JSON. */
 @Serializable
@@ -124,6 +151,7 @@ data class Project(
     val updatedAtEpochMs: Long,
     val videoClips: List<VideoClip> = emptyList(),
     val audioClips: List<AudioClip> = emptyList(),
+    val imageOverlays: List<ImageOverlay> = emptyList(),
     val textOverlays: List<TextOverlay> = emptyList(),
     val lyricCues: List<LyricCue> = emptyList(),
 ) {

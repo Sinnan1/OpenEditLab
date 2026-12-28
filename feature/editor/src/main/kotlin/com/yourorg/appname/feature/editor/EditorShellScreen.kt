@@ -10,9 +10,15 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateRotation
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -32,15 +39,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FlipToBack
+import androidx.compose.material.icons.rounded.FlipToFront
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Opacity
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
@@ -56,15 +69,20 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -72,6 +90,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -94,12 +113,17 @@ import com.yourorg.appname.core.lyrics.CpuTopology
 import com.yourorg.appname.core.lyrics.DeviceTierRecommender
 import com.yourorg.appname.core.lyrics.OfflineLyricsGenerator
 import com.yourorg.appname.core.model.AspectRatio
+import com.yourorg.appname.core.model.ImageOverlay
 import com.yourorg.appname.core.model.LyricCue
+import com.yourorg.appname.core.model.TimelineOperations
+import com.yourorg.appname.core.overlays.LiveOverlayTransformHolder
+import com.yourorg.appname.core.overlays.OverlayBitmapCache
 import com.yourorg.appname.core.shaders.LiveAdjustmentHolder
 import com.yourorg.appname.core.shaders.LiveEffectHolder
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.roundToInt
 
 private val EditorCanvas = Color(0xFF000000)
 private val EditorDockBg = Color(0xFF0D0D10)
@@ -112,11 +136,11 @@ private val EditorTextMuted = Color(0xFF8A8A98)
 private val EditorTextDisabled = Color(0xFF4A4A55)
 private val EditorDanger = Color(0xFFFF5C5C)
 
-private const val COMING_NEXT_STEP_MESSAGE = "Coming in next step"
-
 private data class CompositionStructureKey(
     val aspectRatio: AspectRatio,
     val clipKeys: List<ClipStructureKey>,
+    val audioKeys: List<AudioStructureKey>,
+    val overlayKeys: List<OverlayStructureKey>,
 )
 
 private data class ClipStructureKey(
@@ -125,7 +149,25 @@ private data class ClipStructureKey(
     val trimStartUs: Long,
     val trimEndUs: Long,
     val hasAudio: Boolean,
+    val volume: Float,
     val effectIds: List<String>,
+)
+
+private data class AudioStructureKey(
+    val id: String,
+    val sourceUri: String,
+    val timelineStartUs: Long,
+    val trimStartUs: Long,
+    val trimEndUs: Long,
+    val volume: Float,
+)
+
+private data class OverlayStructureKey(
+    val id: String,
+    val sourceUri: String,
+    val startUs: Long,
+    val endUs: Long,
+    val zIndex: Int,
 )
 
 @OptIn(UnstableApi::class)
@@ -135,6 +177,7 @@ fun EditorShellScreen(
     repository: ProjectRepository,
     metadataReader: MediaMetadataReader,
     lyricsGenerator: OfflineLyricsGenerator? = null,
+    overlayBitmapCache: OverlayBitmapCache? = null,
     onNavigateBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -166,11 +209,16 @@ fun EditorShellScreen(
     val thumbnailExtractor: ThumbnailExtractor = remember(context) {
         AndroidThumbnailExtractor(context)
     }
+    val resolvedOverlayCache = overlayBitmapCache ?: remember(context) {
+        OverlayBitmapCache(context)
+    }
     val exportManager = remember(context) { ExportManager(context) }
     val liveAdjustmentHolders = remember(projectId) { mutableMapOf<String, LiveAdjustmentHolder>() }
     val liveEffectHolders = remember(projectId) {
         mutableMapOf<Pair<String, String>, LiveEffectHolder>()
     }
+    val liveOverlayTransformHolder = remember(projectId) { LiveOverlayTransformHolder() }
+    val latestImageOverlays = rememberUpdatedState(uiState.project?.imageOverlays.orEmpty())
 
     val isPlaying by previewController.isPlaying.collectAsStateWithLifecycle()
     val currentPositionUs by previewController.currentPositionUs.collectAsStateWithLifecycle()
@@ -181,7 +229,10 @@ fun EditorShellScreen(
     var showAdjustDrawer by remember { mutableStateOf(false) }
     var showEffectsDrawer by remember { mutableStateOf(false) }
     var showLyricsDrawer by remember { mutableStateOf(false) }
+    var showVolumeDrawer by remember { mutableStateOf(false) }
+    var showOpacityDrawer by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
+    var liveOverlayPreview by remember { mutableStateOf<ImageOverlay?>(null) }
     val displayedPositionUs = scrubPositionUs ?: currentPositionUs
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -192,6 +243,55 @@ fun EditorShellScreen(
     ) { uri ->
         if (uri != null) {
             viewModel.onImportModelUri(uri)
+        }
+    }
+
+    val pickAudioLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        coroutineScope.launch {
+            val audioId = UUID.randomUUID().toString()
+            val imported = MediaUriHelper.importAudioUri(
+                context = context,
+                projectId = projectId,
+                audioId = audioId,
+                sourceUri = uri,
+            )
+            if (imported != null) {
+                viewModel.onImportAudioUri(
+                    uriString = imported.first.toString(),
+                    displayName = imported.second,
+                    insertPositionUs = displayedPositionUs,
+                )
+            } else {
+                viewModel.showSnackbar("Could not import selected audio file")
+            }
+        }
+    }
+
+    val pickImageOverlayLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        coroutineScope.launch {
+            val overlayId = UUID.randomUUID().toString()
+            val imported = MediaUriHelper.importImageOverlayUri(
+                context = context,
+                projectId = projectId,
+                overlayId = overlayId,
+                sourceUri = uri,
+            )
+            if (imported != null) {
+                resolvedOverlayCache.preload(imported.first.toString())
+                viewModel.onImportImageOverlayUri(
+                    uriString = imported.first.toString(),
+                    displayName = imported.second,
+                    insertPositionUs = displayedPositionUs,
+                )
+            } else {
+                viewModel.showSnackbar("Could not import selected image overlay")
+            }
         }
     }
 
@@ -225,6 +325,24 @@ fun EditorShellScreen(
         )
     }
 
+    fun launchAudioPicker() {
+        pickAudioLauncher.launch(arrayOf("audio/*"))
+    }
+
+    fun launchImageOverlayPicker() {
+        pickImageOverlayLauncher.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+        )
+    }
+
+    fun closeAllDrawers() {
+        showAdjustDrawer = false
+        showEffectsDrawer = false
+        showLyricsDrawer = false
+        showVolumeDrawer = false
+        showOpacityDrawer = false
+    }
+
     fun openAdjustDrawer() {
         val currentProject = uiState.project ?: return
         if (currentProject.videoClips.isEmpty()) {
@@ -234,8 +352,7 @@ fun EditorShellScreen(
         if (uiState.selectedClipId == null) {
             viewModel.onSelectClipAtPosition(displayedPositionUs)
         }
-        showEffectsDrawer = false
-        showLyricsDrawer = false
+        closeAllDrawers()
         showAdjustDrawer = true
     }
 
@@ -248,15 +365,23 @@ fun EditorShellScreen(
         if (uiState.selectedClipId == null) {
             viewModel.onSelectClipAtPosition(displayedPositionUs)
         }
-        showAdjustDrawer = false
-        showLyricsDrawer = false
+        closeAllDrawers()
         showEffectsDrawer = true
     }
 
     fun openLyricsDrawer() {
-        showAdjustDrawer = false
-        showEffectsDrawer = false
+        closeAllDrawers()
         showLyricsDrawer = true
+    }
+
+    fun openVolumeDrawer() {
+        closeAllDrawers()
+        showVolumeDrawer = true
+    }
+
+    fun openOpacityDrawer() {
+        closeAllDrawers()
+        showOpacityDrawer = true
     }
 
     fun openExportAndStart() {
@@ -267,14 +392,13 @@ fun EditorShellScreen(
         }
         previewController.pause()
         viewModel.flushSave()
-        showAdjustDrawer = false
-        showEffectsDrawer = false
-        showLyricsDrawer = false
+        closeAllDrawers()
         showExportSheet = true
         exportManager.startExport(
             project = currentProject,
             preset = uiState.exportPreset,
             compiler = compositionCompiler,
+            overlayBitmapCache = resolvedOverlayCache,
         )
     }
 
@@ -285,12 +409,33 @@ fun EditorShellScreen(
     val selectedClip = remember(project?.videoClips, uiState.selectedClipId) {
         project?.videoClips?.firstOrNull { it.id == uiState.selectedClipId }
     }
+    val selectedAudioClip = remember(project?.audioClips, uiState.selectedAudioClipId) {
+        project?.audioClips?.firstOrNull { it.id == uiState.selectedAudioClipId }
+    }
+    val selectedImageOverlay = remember(project?.imageOverlays, uiState.selectedImageOverlayId) {
+        project?.imageOverlays?.firstOrNull { it.id == uiState.selectedImageOverlayId }
+    }
 
-    // Close drawers cleanly if the selected clip disappears (e.g. deleted / undone)
-    LaunchedEffect(selectedClip) {
+    // Close contextual drawers cleanly when selection disappears or changes type
+    LaunchedEffect(uiState.selection, selectedClip, selectedAudioClip, selectedImageOverlay) {
         if (selectedClip == null) {
             showAdjustDrawer = false
             showEffectsDrawer = false
+        }
+        if (selectedClip == null && selectedAudioClip == null) {
+            showVolumeDrawer = false
+        }
+        if (selectedImageOverlay == null) {
+            showOpacityDrawer = false
+            liveOverlayPreview = null
+            liveOverlayTransformHolder.setOverride(null)
+        }
+    }
+
+    // Preload any existing image overlays on project load/change
+    LaunchedEffect(project?.imageOverlays) {
+        project?.imageOverlays?.forEach { overlay ->
+            resolvedOverlayCache.preload(overlay.sourceUri)
         }
     }
 
@@ -317,9 +462,14 @@ fun EditorShellScreen(
         liveEffectHolders.keys.retainAll(validEffectKeys)
     }
 
-    // Recompile Media3 Composition only when structure/trim/ratio/effectIds change
-    // (NOT on color slider or effect intensity slider edits)
-    val compositionStructureKey = remember(project?.aspectRatio, project?.videoClips) {
+    // Recompile Media3 Composition only when structure/trim/ratio/audio/overlay-timing changes
+    // (NOT on color slider, effect intensity, or live overlay drag/pinch/rotate/opacity edits)
+    val compositionStructureKey = remember(
+        project?.aspectRatio,
+        project?.videoClips,
+        project?.audioClips,
+        project?.imageOverlays,
+    ) {
         project?.let { p ->
             CompositionStructureKey(
                 aspectRatio = p.aspectRatio,
@@ -330,7 +480,27 @@ fun EditorShellScreen(
                         trimStartUs = clip.trimStartUs,
                         trimEndUs = clip.trimEndUs,
                         hasAudio = clip.hasAudio,
+                        volume = clip.volume,
                         effectIds = clip.effects.map { it.effectId },
+                    )
+                },
+                audioKeys = p.audioClips.map { audio ->
+                    AudioStructureKey(
+                        id = audio.id,
+                        sourceUri = audio.sourceUri,
+                        timelineStartUs = audio.timelineStartUs,
+                        trimStartUs = audio.trimStartUs,
+                        trimEndUs = audio.trimEndUs,
+                        volume = audio.volume,
+                    )
+                },
+                overlayKeys = p.imageOverlays.map { overlay ->
+                    OverlayStructureKey(
+                        id = overlay.id,
+                        sourceUri = overlay.sourceUri,
+                        startUs = overlay.startUs,
+                        endUs = overlay.endUs,
+                        zIndex = overlay.zIndex,
                     )
                 },
             )
@@ -358,6 +528,10 @@ fun EditorShellScreen(
                 },
                 liveEffectLookup = { clipId, effectId ->
                     liveEffectHolders[clipId to effectId]?.provider()
+                },
+                overlayBitmapCache = resolvedOverlayCache,
+                liveImageOverlaysProvider = {
+                    liveOverlayTransformHolder.applyTo(latestImageOverlays.value)
                 },
             )
             previewController.setComposition(
@@ -446,6 +620,26 @@ fun EditorShellScreen(
                 }
             }
 
+            val activeOverlayForTransform = remember(selectedImageOverlay, liveOverlayPreview, displayedPositionUs) {
+                val base = liveOverlayPreview?.takeIf { it.id == selectedImageOverlay?.id }
+                    ?: selectedImageOverlay
+                if (base != null && displayedPositionUs in base.startUs until base.endUs) {
+                    base
+                } else {
+                    null
+                }
+            }
+            val activeOverlayAspectRatio by produceState(
+                initialValue = 1f,
+                key1 = activeOverlayForTransform?.sourceUri,
+            ) {
+                val uri = activeOverlayForTransform?.sourceUri ?: return@produceState
+                val bmp = resolvedOverlayCache.preload(uri)
+                if (bmp != null && bmp.height > 0) {
+                    value = bmp.width.toFloat() / bmp.height.toFloat()
+                }
+            }
+
             // 2. Preview Viewport (weight 1f) — SURFACE_TYPE_SURFACE_VIEW required by CompositionPlayer
             EditorPreviewViewport(
                 aspectRatio = currentRatio,
@@ -453,6 +647,24 @@ fun EditorShellScreen(
                 previewController = previewController,
                 activeLyricCue = activeLyricCue,
                 currentPositionUs = displayedPositionUs,
+                selectedActiveOverlay = activeOverlayForTransform,
+                selectedOverlayAspectRatio = activeOverlayAspectRatio,
+                onOverlayTransformChange = { updated ->
+                    liveOverlayPreview = updated
+                    liveOverlayTransformHolder.setOverride(updated)
+                },
+                onOverlayTransformCommit = { updated ->
+                    liveOverlayPreview = null
+                    liveOverlayTransformHolder.setOverride(null)
+                    viewModel.onUpdateImageOverlayTransform(
+                        overlayId = updated.id,
+                        xNorm = updated.xNorm,
+                        yNorm = updated.yNorm,
+                        scale = updated.scale,
+                        rotationDegrees = updated.rotationDegrees,
+                        opacity = updated.opacity,
+                    )
+                },
                 onEmptyTap = ::launchVideoPicker,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -548,10 +760,67 @@ fun EditorShellScreen(
                     )
                 }
 
+                showVolumeDrawer && selectedClip != null -> {
+                    LayerValueDrawer(
+                        title = "Clip Volume",
+                        initialValue = selectedClip.volume,
+                        minValue = 0f,
+                        maxValue = 2f,
+                        defaultValue = 1f,
+                        showMuteToggle = true,
+                        onCommit = { vol ->
+                            viewModel.onUpdateVideoClipVolume(selectedClip.id, vol)
+                        },
+                        onDismiss = { showVolumeDrawer = false },
+                    )
+                }
+
+                showVolumeDrawer && selectedAudioClip != null -> {
+                    LayerValueDrawer(
+                        title = "Audio Volume",
+                        initialValue = selectedAudioClip.volume,
+                        minValue = 0f,
+                        maxValue = 2f,
+                        defaultValue = 1f,
+                        showMuteToggle = true,
+                        onCommit = { vol ->
+                            viewModel.onUpdateAudioClipVolume(selectedAudioClip.id, vol)
+                        },
+                        onDismiss = { showVolumeDrawer = false },
+                    )
+                }
+
+                showOpacityDrawer && selectedImageOverlay != null -> {
+                    LayerValueDrawer(
+                        title = "Overlay Opacity",
+                        initialValue = selectedImageOverlay.opacity,
+                        minValue = 0f,
+                        maxValue = 1f,
+                        defaultValue = 1f,
+                        showMuteToggle = false,
+                        onLiveChange = { opacity ->
+                            val updated = selectedImageOverlay.copy(opacity = opacity)
+                            liveOverlayPreview = updated
+                            liveOverlayTransformHolder.setOverride(updated)
+                        },
+                        onCommit = { opacity ->
+                            liveOverlayPreview = null
+                            liveOverlayTransformHolder.setOverride(null)
+                            viewModel.onUpdateImageOverlayTransform(
+                                overlayId = selectedImageOverlay.id,
+                                opacity = opacity,
+                            )
+                        },
+                        onDismiss = { showOpacityDrawer = false },
+                    )
+                }
+
                 else -> {
                     FilmstripTimeline(
                         clips = project?.videoClips.orEmpty(),
-                        selectedClipId = uiState.selectedClipId,
+                        audioClips = project?.audioClips.orEmpty(),
+                        imageOverlays = project?.imageOverlays.orEmpty(),
+                        selection = uiState.selection,
                         currentPositionUs = currentPositionUs,
                         totalDurationUs = totalDurationUs,
                         isPlaying = isPlaying,
@@ -561,23 +830,71 @@ fun EditorShellScreen(
                         onSeekToUs = previewController::seekToUs,
                         onScrubPositionChanged = { scrubPositionUs = it },
                         onSelectClip = viewModel::onSelectClip,
+                        onSelectAudioClip = viewModel::onSelectAudioClip,
+                        onSelectImageOverlay = viewModel::onSelectImageOverlay,
+                        onClearSelection = viewModel::onClearSelection,
                         onTrimClip = viewModel::onTrimClip,
+                        onMoveAudioClip = viewModel::onMoveAudioClip,
+                        onTrimAudioClip = viewModel::onTrimAudioClip,
+                        onMoveImageOverlay = viewModel::onMoveImageOverlay,
+                        onTrimImageOverlay = viewModel::onTrimImageOverlay,
                         onAddClipClick = ::launchVideoPicker,
-                        onAddAudioClick = { viewModel.showSnackbar(COMING_NEXT_STEP_MESSAGE) },
+                        onAddAudioClick = ::launchAudioPicker,
                     )
 
+                    val overlayCount = project?.imageOverlays?.size ?: 0
+                    val overlayIndex = selectedImageOverlay?.let { sel ->
+                        project?.imageOverlays
+                            ?.sortedWith(compareBy<ImageOverlay> { it.zIndex }.thenBy { it.id })
+                            ?.indexOfFirst { it.id == sel.id }
+                    } ?: -1
+
                     EditorToolDock(
-                        hasSelectedClip = uiState.selectedClipId != null,
+                        selection = uiState.selection,
                         aspectRatio = currentRatio,
-                        onBackClick = { viewModel.onSelectClip(null) },
+                        canBringOverlayForward = overlayIndex in 0 until (overlayCount - 1),
+                        canSendOverlayBack = overlayIndex > 0,
+                        onBackClick = viewModel::onClearSelection,
                         onEditClick = { viewModel.onSelectClipAtPosition(displayedPositionUs) },
                         onSplitClick = { viewModel.onSplitAtPosition(displayedPositionUs) },
-                        onDeleteClick = viewModel::onDeleteSelectedClip,
+                        onDeleteClick = {
+                            when (val sel = uiState.selection) {
+                                is TimelineSelection.VideoClipSelection -> viewModel.onDeleteSelectedClip()
+                                is TimelineSelection.AudioClipSelection -> viewModel.onDeleteAudioClip(sel.clipId)
+                                is TimelineSelection.ImageOverlaySelection -> viewModel.onDeleteImageOverlay(sel.overlayId)
+                                TimelineSelection.None -> Unit
+                            }
+                        },
+                        onVolumeClick = ::openVolumeDrawer,
+                        onOpacityClick = ::openOpacityDrawer,
+                        onOverlayForwardClick = {
+                            selectedImageOverlay?.let {
+                                viewModel.onReorderImageOverlay(it.id, bringForward = true)
+                            }
+                        },
+                        onOverlayBackClick = {
+                            selectedImageOverlay?.let {
+                                viewModel.onReorderImageOverlay(it.id, bringForward = false)
+                            }
+                        },
+                        onOverlayResetClick = {
+                            selectedImageOverlay?.let {
+                                viewModel.onUpdateImageOverlayTransform(
+                                    overlayId = it.id,
+                                    xNorm = 0.5f,
+                                    yNorm = 0.5f,
+                                    scale = 0.4f,
+                                    rotationDegrees = 0f,
+                                    opacity = 1f,
+                                )
+                            }
+                        },
+                        onAudioClick = ::launchAudioPicker,
+                        onOverlayClick = ::launchImageOverlayPicker,
                         onAdjustClick = ::openAdjustDrawer,
                         onEffectsClick = ::openEffectsDrawer,
                         onTextClick = ::openLyricsDrawer,
                         onRatioClick = viewModel::onCycleAspectRatio,
-                        onStubClick = { viewModel.showSnackbar(COMING_NEXT_STEP_MESSAGE) },
                     )
                 }
             }
@@ -595,6 +912,7 @@ fun EditorShellScreen(
                     project = currentProject,
                     preset = uiState.exportPreset,
                     compiler = compositionCompiler,
+                    overlayBitmapCache = resolvedOverlayCache,
                 )
             },
             onCancelExport = exportManager::cancel,
@@ -698,17 +1016,23 @@ private fun EditorPreviewViewport(
     previewController: PreviewController,
     activeLyricCue: LyricCue?,
     currentPositionUs: Long,
+    selectedActiveOverlay: ImageOverlay?,
+    selectedOverlayAspectRatio: Float,
+    onOverlayTransformChange: (ImageOverlay) -> Unit,
+    onOverlayTransformCommit: (ImageOverlay) -> Unit,
     onEmptyTap: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val ratioValue = aspectRatio.widthRatio.toFloat() / aspectRatio.heightRatio.toFloat()
+    val density = LocalDensity.current
+
     Box(
         modifier = modifier
             .background(EditorCanvas)
             .padding(horizontal = 24.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .aspectRatio(ratioValue, matchHeightConstraintsFirst = ratioValue < 1f)
                 .background(Color(0xFF0A0A0D))
@@ -724,6 +1048,83 @@ private fun EditorPreviewViewport(
                     surfaceType = SURFACE_TYPE_SURFACE_VIEW,
                     modifier = Modifier.fillMaxSize(),
                 )
+
+                if (selectedActiveOverlay != null) {
+                    val canvasWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                    val canvasHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+                    val latestOverlay by rememberUpdatedState(selectedActiveOverlay)
+                    val latestOnChange by rememberUpdatedState(onOverlayTransformChange)
+                    val latestOnCommit by rememberUpdatedState(onOverlayTransformCommit)
+
+                    val boxWidthPx = canvasWidthPx * selectedActiveOverlay.scale.coerceIn(
+                        TimelineOperations.MIN_OVERLAY_SCALE,
+                        TimelineOperations.MAX_OVERLAY_SCALE,
+                    )
+                    val boxHeightPx = boxWidthPx / selectedOverlayAspectRatio.coerceAtLeast(0.1f)
+                    val centerXPx = selectedActiveOverlay.xNorm * canvasWidthPx
+                    val centerYPx = selectedActiveOverlay.yNorm * canvasHeightPx
+
+                    val boxWidthDp = with(density) { boxWidthPx.toDp() }
+                    val boxHeightDp = with(density) { boxHeightPx.toDp() }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(selectedActiveOverlay.id) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false)
+                                    var current = latestOverlay
+                                    var mutated = false
+                                    do {
+                                        val event = awaitPointerEvent()
+                                        val pressed = event.changes.any { it.pressed }
+                                        if (pressed) {
+                                            val pan = event.calculatePan()
+                                            val zoom = event.calculateZoom()
+                                            val rotation = event.calculateRotation()
+                                            if (pan.x != 0f || pan.y != 0f || zoom != 1f || rotation != 0f) {
+                                                mutated = true
+                                                current = current.copy(
+                                                    xNorm = (current.xNorm + pan.x / canvasWidthPx).coerceIn(0f, 1f),
+                                                    yNorm = (current.yNorm + pan.y / canvasHeightPx).coerceIn(0f, 1f),
+                                                    scale = (current.scale * zoom).coerceIn(
+                                                        TimelineOperations.MIN_OVERLAY_SCALE,
+                                                        TimelineOperations.MAX_OVERLAY_SCALE,
+                                                    ),
+                                                    rotationDegrees = current.rotationDegrees + rotation,
+                                                )
+                                                latestOnChange(current)
+                                                event.changes.forEach { it.consume() }
+                                            }
+                                        }
+                                    } while (pressed)
+                                    if (mutated) {
+                                        latestOnCommit(current)
+                                    }
+                                }
+                            },
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .offset {
+                                    IntOffset(
+                                        x = (centerXPx - boxWidthPx / 2f).roundToInt(),
+                                        y = (centerYPx - boxHeightPx / 2f).roundToInt(),
+                                    )
+                                }
+                                .size(width = boxWidthDp, height = boxHeightDp)
+                                .graphicsLayer {
+                                    rotationZ = selectedActiveOverlay.rotationDegrees
+                                }
+                                .border(
+                                    width = 1.5.dp,
+                                    color = EditorAccent,
+                                    shape = RoundedCornerShape(4.dp),
+                                ),
+                        )
+                    }
+                }
+
                 if (activeLyricCue != null) {
                     LiveLyricOverlay(
                         cue = activeLyricCue,
@@ -878,17 +1279,25 @@ private fun EditorTransportBar(
 
 @Composable
 private fun EditorToolDock(
-    hasSelectedClip: Boolean,
+    selection: TimelineSelection,
     aspectRatio: AspectRatio,
+    canBringOverlayForward: Boolean,
+    canSendOverlayBack: Boolean,
     onBackClick: () -> Unit,
     onEditClick: () -> Unit,
     onSplitClick: () -> Unit,
     onDeleteClick: () -> Unit,
+    onVolumeClick: () -> Unit,
+    onOpacityClick: () -> Unit,
+    onOverlayForwardClick: () -> Unit,
+    onOverlayBackClick: () -> Unit,
+    onOverlayResetClick: () -> Unit,
+    onAudioClick: () -> Unit,
+    onOverlayClick: () -> Unit,
     onAdjustClick: () -> Unit,
     onEffectsClick: () -> Unit,
     onTextClick: () -> Unit,
     onRatioClick: () -> Unit,
-    onStubClick: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -900,45 +1309,110 @@ private fun EditorToolDock(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        if (hasSelectedClip) {
-            DockToolItem(
-                icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                label = "Back",
-                onClick = onBackClick,
-            )
-            DockToolItem(
-                icon = Icons.Rounded.ContentCut,
-                label = "Split",
-                onClick = onSplitClick,
-            )
-            DockToolItem(
-                icon = Icons.Rounded.DeleteOutline,
-                label = "Delete",
-                tint = EditorDanger,
-                onClick = onDeleteClick,
-            )
-            DockToolItem(
-                icon = Icons.Rounded.Tune,
-                label = "Adjust",
-                onClick = onAdjustClick,
-            )
-            DockToolItem(
-                icon = Icons.Rounded.AutoAwesome,
-                label = "Effects",
-                onClick = onEffectsClick,
-            )
-        } else {
-            DockToolItem(icon = Icons.Rounded.ContentCut, label = "Edit", onClick = onEditClick)
-            DockToolItem(icon = Icons.Rounded.MusicNote, label = "Audio", onClick = onStubClick)
-            DockToolItem(icon = Icons.Rounded.TextFields, label = "Text", onClick = onTextClick)
-            DockToolItem(icon = Icons.Rounded.AutoAwesome, label = "Effects", onClick = onEffectsClick)
-            DockToolItem(icon = Icons.Rounded.Tune, label = "Adjust", onClick = onAdjustClick)
-            DockToolItem(
-                icon = Icons.Rounded.AspectRatio,
-                label = "${aspectRatio.widthRatio}:${aspectRatio.heightRatio}",
-                tint = EditorAccent,
-                onClick = onRatioClick,
-            )
+        when (selection) {
+            is TimelineSelection.VideoClipSelection -> {
+                DockToolItem(
+                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    label = "Back",
+                    onClick = onBackClick,
+                )
+                DockToolItem(
+                    icon = Icons.Rounded.ContentCut,
+                    label = "Split",
+                    onClick = onSplitClick,
+                )
+                DockToolItem(
+                    icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                    label = "Volume",
+                    onClick = onVolumeClick,
+                )
+                DockToolItem(
+                    icon = Icons.Rounded.Tune,
+                    label = "Adjust",
+                    onClick = onAdjustClick,
+                )
+                DockToolItem(
+                    icon = Icons.Rounded.AutoAwesome,
+                    label = "Effects",
+                    onClick = onEffectsClick,
+                )
+                DockToolItem(
+                    icon = Icons.Rounded.DeleteOutline,
+                    label = "Delete",
+                    tint = EditorDanger,
+                    onClick = onDeleteClick,
+                )
+            }
+
+            is TimelineSelection.AudioClipSelection -> {
+                DockToolItem(
+                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    label = "Back",
+                    onClick = onBackClick,
+                )
+                DockToolItem(
+                    icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                    label = "Volume",
+                    onClick = onVolumeClick,
+                )
+                DockToolItem(
+                    icon = Icons.Rounded.DeleteOutline,
+                    label = "Delete",
+                    tint = EditorDanger,
+                    onClick = onDeleteClick,
+                )
+            }
+
+            is TimelineSelection.ImageOverlaySelection -> {
+                DockToolItem(
+                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    label = "Back",
+                    onClick = onBackClick,
+                )
+                DockToolItem(
+                    icon = Icons.Rounded.Opacity,
+                    label = "Opacity",
+                    onClick = onOpacityClick,
+                )
+                DockToolItem(
+                    icon = Icons.Rounded.FlipToFront,
+                    label = "Forward",
+                    tint = if (canBringOverlayForward) EditorTextPrimary else EditorTextDisabled,
+                    onClick = { if (canBringOverlayForward) onOverlayForwardClick() },
+                )
+                DockToolItem(
+                    icon = Icons.Rounded.FlipToBack,
+                    label = "Behind",
+                    tint = if (canSendOverlayBack) EditorTextPrimary else EditorTextDisabled,
+                    onClick = { if (canSendOverlayBack) onOverlayBackClick() },
+                )
+                DockToolItem(
+                    icon = Icons.Rounded.Refresh,
+                    label = "Reset",
+                    onClick = onOverlayResetClick,
+                )
+                DockToolItem(
+                    icon = Icons.Rounded.DeleteOutline,
+                    label = "Delete",
+                    tint = EditorDanger,
+                    onClick = onDeleteClick,
+                )
+            }
+
+            TimelineSelection.None -> {
+                DockToolItem(icon = Icons.Rounded.ContentCut, label = "Edit", onClick = onEditClick)
+                DockToolItem(icon = Icons.Rounded.MusicNote, label = "Audio", onClick = onAudioClick)
+                DockToolItem(icon = Icons.Rounded.Image, label = "Overlay", onClick = onOverlayClick)
+                DockToolItem(icon = Icons.Rounded.TextFields, label = "Text", onClick = onTextClick)
+                DockToolItem(icon = Icons.Rounded.AutoAwesome, label = "Effects", onClick = onEffectsClick)
+                DockToolItem(icon = Icons.Rounded.Tune, label = "Adjust", onClick = onAdjustClick)
+                DockToolItem(
+                    icon = Icons.Rounded.AspectRatio,
+                    label = "${aspectRatio.widthRatio}:${aspectRatio.heightRatio}",
+                    tint = EditorAccent,
+                    onClick = onRatioClick,
+                )
+            }
         }
     }
 }

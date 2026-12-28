@@ -25,6 +25,7 @@ dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:engine"))
     implementation(project(":core:shaders"))
+    implementation(project(":core:overlays"))
     implementation(project(":core:lyrics"))
 
     implementation(libs.androidx.activity.compose)

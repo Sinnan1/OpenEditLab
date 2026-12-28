@@ -2,10 +2,15 @@ package com.yourorg.appname.core.engine
 
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.audio.GainProcessor
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.OverlayEffect
 import com.yourorg.appname.core.model.AspectRatio
+import com.yourorg.appname.core.model.AudioClip
+import com.yourorg.appname.core.model.ImageOverlay
 import com.yourorg.appname.core.model.Project
 import com.yourorg.appname.core.model.VideoClip
+import com.yourorg.appname.core.overlays.OverlayBitmapCache
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -21,6 +26,8 @@ class CompositionCompilerTest {
     private fun project(
         clips: List<VideoClip>,
         aspectRatio: AspectRatio = AspectRatio.PORTRAIT_9_16,
+        audioClips: List<AudioClip> = emptyList(),
+        imageOverlays: List<ImageOverlay> = emptyList(),
     ): Project = Project(
         id = "proj-1",
         name = "Compile Test",
@@ -28,12 +35,15 @@ class CompositionCompilerTest {
         createdAtEpochMs = 1_000L,
         updatedAtEpochMs = 1_000L,
         videoClips = clips,
+        audioClips = audioClips,
+        imageOverlays = imageOverlays,
     )
 
     private fun clip(
         id: String,
         hasAudio: Boolean,
         durationUs: Long = 2_000_000L,
+        volume: Float = 1f,
     ): VideoClip = VideoClip(
         id = id,
         sourceUri = "file:///$id.mp4",
@@ -41,6 +51,7 @@ class CompositionCompilerTest {
         trimStartUs = 0L,
         trimEndUs = durationUs,
         hasAudio = hasAudio,
+        volume = volume,
     )
 
     @Test
@@ -100,5 +111,118 @@ class CompositionCompilerTest {
         assertTrue(sequence.editedMediaItems.all { it.removeAudio })
         assertFalse(sequence.trackTypes.contains(C.TRACK_TYPE_AUDIO))
         assertTrue(sequence.trackTypes.contains(C.TRACK_TYPE_VIDEO))
+    }
+
+    @Test
+    fun videoClipMuteAndNonUnityVolumeUseRemoveAudioAndGainProcessor() {
+        val composition = compiler.compile(
+            project(
+                listOf(
+                    clip("c1", hasAudio = true, volume = 0f),
+                    clip("c2", hasAudio = true, volume = 1.5f),
+                    clip("c3", hasAudio = true, volume = 1.0f),
+                ),
+            ),
+        )
+        assertNotNull(composition)
+        val items = composition!!.sequences.single().editedMediaItems
+
+        assertTrue(items[0].removeAudio)
+        assertTrue(items[0].effects.audioProcessors.isEmpty())
+
+        assertFalse(items[1].removeAudio)
+        assertEquals(1, items[1].effects.audioProcessors.size)
+        assertTrue(items[1].effects.audioProcessors[0] is GainProcessor)
+
+        assertFalse(items[2].removeAudio)
+        assertTrue(items[2].effects.audioProcessors.isEmpty())
+    }
+
+    @Test
+    fun audioLayerSequenceAddsLeadingGapAndClampsPastVideoEnd() {
+        val audio1 = AudioClip(
+            id = "a1",
+            sourceUri = "file:///bgm.m4a",
+            sourceDurationUs = 10_000_000L,
+            timelineStartUs = 1_500_000L,
+            trimStartUs = 500_000L,
+            trimEndUs = 8_500_000L,
+            volume = 0.6f,
+        )
+        val audioPastEnd = AudioClip(
+            id = "a2",
+            sourceUri = "file:///late.m4a",
+            sourceDurationUs = 2_000_000L,
+            timelineStartUs = 5_000_000L,
+            trimStartUs = 0L,
+            trimEndUs = 2_000_000L,
+        )
+        val audioMuted = AudioClip(
+            id = "a3",
+            sourceUri = "file:///muted.m4a",
+            sourceDurationUs = 2_000_000L,
+            timelineStartUs = 0L,
+            trimStartUs = 0L,
+            trimEndUs = 2_000_000L,
+            volume = 0f,
+        )
+
+        val composition = compiler.compile(
+            project(
+                clips = listOf(clip("v1", hasAudio = true, durationUs = 4_000_000L)),
+                audioClips = listOf(audio1, audioPastEnd, audioMuted),
+            ),
+        )
+        assertNotNull(composition)
+        // Video sequence + 1 audible in-range audio sequence
+        assertEquals(2, composition!!.sequences.size)
+
+        val audioSeq = composition.sequences[1]
+        assertEquals(setOf(C.TRACK_TYPE_AUDIO), audioSeq.trackTypes)
+        // Gap item + audio item
+        assertEquals(2, audioSeq.editedMediaItems.size)
+        assertEquals(1_500_000L, audioSeq.editedMediaItems[0].durationUs)
+
+        val editedAudio = audioSeq.editedMediaItems[1]
+        assertTrue(editedAudio.removeVideo)
+        assertEquals(1, editedAudio.effects.audioProcessors.size)
+        assertTrue(editedAudio.effects.audioProcessors[0] is GainProcessor)
+        // Clamped so clip ends at totalVideoDurationUs (4s - 1.5s = 2.5s after 0.5s trimStart -> 3.0s)
+        val clipping = editedAudio.mediaItem.clippingConfiguration
+        assertEquals(500_000L, clipping.startPositionUs)
+        assertEquals(3_000_000L, clipping.endPositionUs)
+    }
+
+    @Test
+    fun imageOverlaysAttachOverlayEffectOnlyWhenPresentAndCacheProvided() {
+        val overlay = ImageOverlay(
+            id = "o1",
+            sourceUri = "file:///logo.png",
+            startUs = 0L,
+            endUs = 2_000_000L,
+        )
+        val cache = OverlayBitmapCache(context = DummyContextHolder.createMockContext())
+
+        val withoutOverlay = compiler.compile(
+            project(listOf(clip("v1", hasAudio = true))),
+            overlayBitmapCache = cache,
+        )
+        assertTrue(withoutOverlay!!.effects.videoEffects.none { it is OverlayEffect })
+
+        val withOverlayNoCache = compiler.compile(
+            project(listOf(clip("v1", hasAudio = true)), imageOverlays = listOf(overlay)),
+            overlayBitmapCache = null,
+        )
+        assertTrue(withOverlayNoCache!!.effects.videoEffects.none { it is OverlayEffect })
+
+        val withOverlay = compiler.compile(
+            project(listOf(clip("v1", hasAudio = true)), imageOverlays = listOf(overlay)),
+            overlayBitmapCache = cache,
+        )
+        assertTrue(withOverlay!!.effects.videoEffects.any { it is OverlayEffect })
+    }
+
+    private object DummyContextHolder {
+        fun createMockContext(): android.content.Context = android.content.ContextWrapper(null)
     }
 }

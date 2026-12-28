@@ -27,9 +27,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -58,11 +60,15 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.yourorg.appname.core.engine.ThumbnailExtractor
+import com.yourorg.appname.core.model.AudioClip
+import com.yourorg.appname.core.model.ImageOverlay
+import com.yourorg.appname.core.model.TimelineOperations
 import com.yourorg.appname.core.model.VideoClip
 import java.util.Locale
 import kotlin.math.ceil
@@ -79,11 +85,16 @@ private val TimelineRulerTick = Color(0xFF4A4A55)
 private val TimelineRulerLabel = Color(0xFF7A7A88)
 private val TimelineHandleColor = Color.White
 private val TimelineHandleGrip = Color(0xFF18181D)
+private val OverlayPillBg = Color(0xFF3E316E)
+private val OverlayPillBorder = Color(0xFF9F8CFF)
+private val AudioPillBg = Color(0xFF124438)
+private val AudioPillBorder = Color(0xFF1FD6A0)
 
 private val RULER_HEIGHT = 24.dp
 private val VIDEO_TRACK_HEIGHT = 56.dp
-private val AUDIO_LANE_HEIGHT = 34.dp
+private val LAYER_LANE_HEIGHT = 32.dp
 private val TRIM_HANDLE_VISUAL_WIDTH = 16.dp
+private val LAYER_HANDLE_VISUAL_WIDTH = 12.dp
 private val TRIM_HANDLE_TOUCH_WIDTH = 28.dp
 private val TILE_WIDTH_DP = 44.dp
 private val THUMBNAIL_TARGET_HEIGHT_PX = 120
@@ -96,10 +107,24 @@ private data class ActiveTrimState(
     val previewEndUs: Long,
 )
 
+private enum class LayerKind { AUDIO, OVERLAY }
+private enum class LayerDragMode { MOVE, TRIM_LEFT, TRIM_RIGHT }
+
+private data class ActiveLayerDragState(
+    val kind: LayerKind,
+    val id: String,
+    val mode: LayerDragMode,
+    val previewTimelineStartUs: Long,
+    val previewTrimStartUs: Long,
+    val previewTrimEndUs: Long,
+)
+
 @Composable
 fun FilmstripTimeline(
     clips: List<VideoClip>,
-    selectedClipId: String?,
+    audioClips: List<AudioClip> = emptyList(),
+    imageOverlays: List<ImageOverlay> = emptyList(),
+    selection: TimelineSelection = TimelineSelection.None,
     currentPositionUs: Long,
     totalDurationUs: Long,
     isPlaying: Boolean,
@@ -109,11 +134,22 @@ fun FilmstripTimeline(
     onSeekToUs: (Long) -> Unit,
     onScrubPositionChanged: (Long?) -> Unit,
     onSelectClip: (String?) -> Unit,
+    onSelectAudioClip: (String?) -> Unit = {},
+    onSelectImageOverlay: (String?) -> Unit = {},
+    onClearSelection: () -> Unit = { onSelectClip(null) },
     onTrimClip: (clipId: String, newTrimStartUs: Long, newTrimEndUs: Long) -> Unit,
+    onMoveAudioClip: (clipId: String, newTimelineStartUs: Long) -> Unit = { _, _ -> },
+    onTrimAudioClip: (clipId: String, newTrimStartUs: Long, newTrimEndUs: Long) -> Unit = { _, _, _ -> },
+    onMoveImageOverlay: (overlayId: String, newStartUs: Long) -> Unit = { _, _ -> },
+    onTrimImageOverlay: (overlayId: String, newStartUs: Long, newEndUs: Long) -> Unit = { _, _, _ -> },
     onAddClipClick: () -> Unit,
     onAddAudioClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val selectedClipId = (selection as? TimelineSelection.VideoClipSelection)?.clipId
+    val selectedAudioClipId = (selection as? TimelineSelection.AudioClipSelection)?.clipId
+    val selectedImageOverlayId = (selection as? TimelineSelection.ImageOverlaySelection)?.overlayId
+
     val density = LocalDensity.current
     val densityValue = density.density
     val minPxPerSec = remember(densityValue) { TimelineGeometry.minPxPerSec(densityValue) }
@@ -122,6 +158,7 @@ fun FilmstripTimeline(
         with(density) { TimelineGeometry.DEFAULT_MIN_LABEL_SPACING_DP.dp.toPx() }
     }
     val scrollState = rememberScrollState()
+    val verticalScrollState = rememberScrollState()
 
     var pxPerSec by remember(densityValue) {
         mutableFloatStateOf(TimelineGeometry.defaultPxPerSec(densityValue))
@@ -132,6 +169,9 @@ fun FilmstripTimeline(
     var wasScrollingByUser by remember { mutableStateOf(false) }
     var lastSeekDispatchMs by remember { mutableLongStateOf(0L) }
     var activeTrim by remember { mutableStateOf<ActiveTrimState?>(null) }
+    var activeLayerDrag by remember { mutableStateOf<ActiveLayerDragState?>(null) }
+
+    val isInteractingWithItem = activeTrim != null || activeLayerDrag != null
 
     val latestIsPlaying by rememberUpdatedState(isPlaying)
     val latestTotalDurationUs by rememberUpdatedState(totalDurationUs)
@@ -158,6 +198,21 @@ fun FilmstripTimeline(
         displayClips.sumOf { it.trimmedDurationUs }
     }
 
+    // Group audio clips by laneIndex for multi-lane rendering
+    val audioLanes = remember(audioClips) {
+        if (audioClips.isEmpty()) {
+            emptyList()
+        } else {
+            audioClips.groupBy { it.laneIndex.coerceAtLeast(0) }
+                .toSortedMap()
+                .values
+                .toList()
+        }
+    }
+    val sortedImageOverlays = remember(imageOverlays) {
+        imageOverlays.sortedWith(compareByDescending<ImageOverlay> { it.zIndex }.thenBy { it.id })
+    }
+
     // 0. Re-anchor scroll position after pinch-to-zoom remeasures timeline width
     LaunchedEffect(pxPerSec, pendingZoomAnchorUs) {
         val anchorUs = pendingZoomAnchorUs ?: return@LaunchedEffect
@@ -171,8 +226,8 @@ fun FilmstripTimeline(
     }
 
     // 1. Playback -> scroll sync (programmatic, does not trigger user-scrub feedback loop)
-    LaunchedEffect(currentPositionUs, pxPerSec, isPlaying, activeTrim, isPinching) {
-        if (!isPlaying || activeTrim != null || isPinching || scrollState.isScrollInProgress) return@LaunchedEffect
+    LaunchedEffect(currentPositionUs, pxPerSec, isPlaying, isInteractingWithItem, isPinching) {
+        if (!isPlaying || isInteractingWithItem || isPinching || scrollState.isScrollInProgress) return@LaunchedEffect
         val targetPx = TimelineGeometry.timeUsToPx(currentPositionUs, pxPerSec).roundToInt()
         if (targetPx != scrollState.value) {
             isProgrammaticScroll = true
@@ -185,8 +240,8 @@ fun FilmstripTimeline(
     }
 
     // 2. Scroll -> playback pause + throttled seek + final exact seek on settle
-    LaunchedEffect(scrollState.isScrollInProgress, scrollState.value, pxPerSec, activeTrim, isPinching) {
-        if (isProgrammaticScroll || activeTrim != null || isPinching || pendingZoomAnchorUs != null) {
+    LaunchedEffect(scrollState.isScrollInProgress, scrollState.value, pxPerSec, isInteractingWithItem, isPinching) {
+        if (isProgrammaticScroll || isInteractingWithItem || isPinching || pendingZoomAnchorUs != null) {
             return@LaunchedEffect
         }
 
@@ -215,7 +270,7 @@ fun FilmstripTimeline(
 
     // Keep scroll offset valid when total duration shrinks (e.g. after delete/trim)
     LaunchedEffect(effectiveTotalDurationUs, pxPerSec) {
-        if (activeTrim != null || scrollState.isScrollInProgress) return@LaunchedEffect
+        if (isInteractingWithItem || scrollState.isScrollInProgress) return@LaunchedEffect
         val maxPx = TimelineGeometry.timeUsToPx(effectiveTotalDurationUs, pxPerSec).roundToInt()
         if (scrollState.value > maxPx) {
             isProgrammaticScroll = true
@@ -227,10 +282,20 @@ fun FilmstripTimeline(
         }
     }
 
+    val maxLayerEndUs = remember(effectiveTotalDurationUs, audioClips, imageOverlays) {
+        max(
+            effectiveTotalDurationUs,
+            max(
+                audioClips.maxOfOrNull { it.timelineEndUs } ?: 0L,
+                imageOverlays.maxOfOrNull { it.endUs } ?: 0L,
+            ),
+        )
+    }
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height(180.dp)
+            .height(210.dp)
             .background(TimelineBg)
             // Intercept 2-finger pinch in Initial pass before horizontalScroll consumes touches
             .pointerInput(minPxPerSec, maxPxPerSec) {
@@ -262,7 +327,6 @@ fun FilmstripTimeline(
                                 }
                                 event.changes.forEach { it.consume() }
                             } else if (isPinching) {
-                                // Keep consuming until the last finger lifts so no stray scroll/tap fires
                                 event.changes.forEach { it.consume() }
                             }
                         } while (event.changes.any { it.pressed })
@@ -282,32 +346,36 @@ fun FilmstripTimeline(
             1f,
         )
         val contentDurationWidthDp = with(density) { contentDurationWidthPx.toDp() }
-        val trackRowWidthDp = contentDurationWidthDp + 64.dp
+        val maxLayerWidthPx = max(
+            TimelineGeometry.timeUsToPx(maxLayerEndUs, pxPerSec),
+            contentDurationWidthPx,
+        )
+        val maxLayerWidthDp = with(density) { maxLayerWidthPx.toDp() }
+        val trackRowWidthDp = maxLayerWidthDp + 64.dp
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .horizontalScroll(
                     state = scrollState,
-                    enabled = activeTrim == null && !isPinching,
+                    enabled = !isInteractingWithItem && !isPinching,
                 )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = { onSelectClip(null) },
+                    onClick = onClearSelection,
                 ),
         ) {
             Column(
                 modifier = Modifier
                     .padding(horizontal = halfViewportDp)
                     .fillMaxHeight(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Spacer(modifier = Modifier.height(2.dp))
 
-                // Top time ruler (24dp)
+                // Top time ruler (24dp) — stays pinned above vertically scrolling layer lanes
                 TimelineRuler(
-                    totalDurationUs = max(effectiveTotalDurationUs, 4_000_000L),
+                    totalDurationUs = max(maxLayerEndUs, 4_000_000L),
                     pxPerSec = pxPerSec,
                     minLabelSpacingPx = minLabelSpacingPx,
                     modifier = Modifier
@@ -315,138 +383,349 @@ fun FilmstripTimeline(
                         .height(RULER_HEIGHT),
                 )
 
-                // Main video filmstrip track (56dp)
-                Row(
-                    modifier = Modifier.height(VIDEO_TRACK_HEIGHT),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(contentDurationWidthDp)
-                            .height(VIDEO_TRACK_HEIGHT),
-                    ) {
-                        clipLayouts.forEach { layout ->
-                            val isSelected = layout.clip.id == selectedClipId
-                            val originalClip = clips.firstOrNull { it.id == layout.clip.id } ?: layout.clip
-                            val leftDp = with(density) { layout.leftPx.toDp() }
-                            val widthDp = with(density) { layout.widthPx.coerceAtLeast(24f).toDp() }
+                Spacer(modifier = Modifier.height(6.dp))
 
-                            FilmstripClipItem(
-                                clip = layout.clip,
-                                originalClip = originalClip,
+                // Vertically scrollable lanes area so stacked overlays/audio never clip
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(
+                            state = verticalScrollState,
+                            enabled = !isInteractingWithItem && !isPinching,
+                        )
+                        .padding(bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    // Main video filmstrip track (56dp)
+                    Row(
+                        modifier = Modifier.height(VIDEO_TRACK_HEIGHT),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(contentDurationWidthDp)
+                                .height(VIDEO_TRACK_HEIGHT),
+                        ) {
+                            clipLayouts.forEach { layout ->
+                                val isSelected = layout.clip.id == selectedClipId
+                                val originalClip = clips.firstOrNull { it.id == layout.clip.id } ?: layout.clip
+                                val leftDp = with(density) { layout.leftPx.toDp() }
+                                val widthDp = with(density) { layout.widthPx.coerceAtLeast(24f).toDp() }
+
+                                FilmstripClipItem(
+                                    clip = layout.clip,
+                                    originalClip = originalClip,
+                                    isSelected = isSelected,
+                                    pxPerSec = pxPerSec,
+                                    thumbnailExtractor = thumbnailExtractor,
+                                    clipWidthDp = widthDp,
+                                    onClick = {
+                                        val next = if (isSelected) null else layout.clip.id
+                                        onSelectClip(next)
+                                    },
+                                    onTrimDragStart = {
+                                        if (latestIsPlaying) latestOnPause()
+                                    },
+                                    onTrimDrag = { edge, preview ->
+                                        activeTrim = ActiveTrimState(
+                                            clipId = originalClip.id,
+                                            edge = edge,
+                                            previewStartUs = preview.trimStartUs,
+                                            previewEndUs = preview.trimEndUs,
+                                        )
+                                        val cutOffsetUs = if (edge == TrimEdge.LEFT) {
+                                            layout.startUs
+                                        } else {
+                                            layout.startUs + (preview.trimEndUs - preview.trimStartUs)
+                                        }
+                                        latestOnScrubPosition(cutOffsetUs)
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastSeekDispatchMs >= SCRUB_SEEK_THROTTLE_MS) {
+                                            lastSeekDispatchMs = now
+                                            latestOnSeek(cutOffsetUs)
+                                        }
+                                    },
+                                    onTrimDragEnd = {
+                                        val committed = activeTrim
+                                        activeTrim = null
+                                        latestOnScrubPosition(null)
+                                        if (committed != null) {
+                                            onTrimClip(
+                                                committed.clipId,
+                                                committed.previewStartUs,
+                                                committed.previewEndUs,
+                                            )
+                                        }
+                                    },
+                                    onTrimDragCancel = {
+                                        activeTrim = null
+                                        latestOnScrubPosition(null)
+                                    },
+                                    modifier = Modifier
+                                        .offset(x = leftDp)
+                                        .width(widthDp)
+                                        .height(VIDEO_TRACK_HEIGHT)
+                                        .zIndex(if (isSelected) 2f else 0f),
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.width(if (clips.isEmpty()) 0.dp else 10.dp))
+
+                        // CapCut-style square + button right after last clip
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(TimelineSurface)
+                                .border(1.dp, TimelineBorder, RoundedCornerShape(8.dp))
+                                .clickable(enabled = !isImporting, onClick = onAddClipClick),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isImporting) {
+                                CircularProgressIndicator(
+                                    color = TimelineAccent,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "Add video clips",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    // Image Overlay lanes (32dp each)
+                    sortedImageOverlays.forEach { overlay ->
+                        val drag = activeLayerDrag?.takeIf {
+                            it.kind == LayerKind.OVERLAY && it.id == overlay.id
+                        }
+                        val displayStartUs = drag?.previewTrimStartUs ?: overlay.startUs
+                        val displayEndUs = drag?.previewTrimEndUs ?: overlay.endUs
+                        val leftDp = with(density) { TimelineGeometry.timeUsToPx(displayStartUs, pxPerSec).toDp() }
+                        val widthDp = with(density) {
+                            TimelineGeometry.timeUsToPx((displayEndUs - displayStartUs).coerceAtLeast(0L), pxPerSec)
+                                .coerceAtLeast(28f).toDp()
+                        }
+                        val isSelected = overlay.id == selectedImageOverlayId
+
+                        Box(
+                            modifier = Modifier
+                                .width(maxOf(trackRowWidthDp, 180.dp))
+                                .height(LAYER_LANE_HEIGHT),
+                        ) {
+                            DraggableLayerPill(
+                                id = overlay.id,
+                                label = overlay.displayName,
+                                durationUs = (displayEndUs - displayStartUs).coerceAtLeast(0L),
+                                icon = Icons.Rounded.Image,
+                                bgColor = OverlayPillBg,
+                                borderColor = if (isSelected) Color.White else OverlayPillBorder,
                                 isSelected = isSelected,
                                 pxPerSec = pxPerSec,
-                                thumbnailExtractor = thumbnailExtractor,
-                                clipWidthDp = widthDp,
                                 onClick = {
-                                    val next = if (isSelected) null else layout.clip.id
-                                    onSelectClip(next)
+                                    onSelectImageOverlay(if (isSelected) null else overlay.id)
                                 },
-                                onTrimDragStart = {
+                                onBodyDragStart = {
                                     if (latestIsPlaying) latestOnPause()
+                                    if (!isSelected) onSelectImageOverlay(overlay.id)
                                 },
-                                onTrimDrag = { edge, preview ->
-                                    activeTrim = ActiveTrimState(
-                                        clipId = originalClip.id,
-                                        edge = edge,
-                                        previewStartUs = preview.trimStartUs,
-                                        previewEndUs = preview.trimEndUs,
+                                onBodyDrag = { deltaUs ->
+                                    val dur = overlay.durationUs
+                                    val nextStart = (overlay.startUs + deltaUs).coerceAtLeast(0L)
+                                    activeLayerDrag = ActiveLayerDragState(
+                                        kind = LayerKind.OVERLAY,
+                                        id = overlay.id,
+                                        mode = LayerDragMode.MOVE,
+                                        previewTimelineStartUs = nextStart,
+                                        previewTrimStartUs = nextStart,
+                                        previewTrimEndUs = nextStart + dur,
                                     )
-                                    val cutOffsetUs = if (edge == TrimEdge.LEFT) {
-                                        layout.startUs
+                                },
+                                onBodyDragEnd = {
+                                    val committed = activeLayerDrag
+                                    activeLayerDrag = null
+                                    if (committed != null) {
+                                        onMoveImageOverlay(committed.id, committed.previewTrimStartUs)
+                                    }
+                                },
+                                onTrimDrag = { edge, deltaUs ->
+                                    val minDur = TimelineOperations.MIN_CLIP_DURATION_US
+                                    val nextStart: Long
+                                    val nextEnd: Long
+                                    if (edge == TrimEdge.LEFT) {
+                                        nextEnd = overlay.endUs
+                                        nextStart = (overlay.startUs + deltaUs).coerceIn(0L, nextEnd - minDur)
                                     } else {
-                                        layout.startUs + (preview.trimEndUs - preview.trimStartUs)
+                                        nextStart = overlay.startUs
+                                        nextEnd = (overlay.endUs + deltaUs).coerceAtLeast(nextStart + minDur)
                                     }
-                                    latestOnScrubPosition(cutOffsetUs)
-                                    val now = System.currentTimeMillis()
-                                    if (now - lastSeekDispatchMs >= SCRUB_SEEK_THROTTLE_MS) {
-                                        lastSeekDispatchMs = now
-                                        latestOnSeek(cutOffsetUs)
-                                    }
+                                    activeLayerDrag = ActiveLayerDragState(
+                                        kind = LayerKind.OVERLAY,
+                                        id = overlay.id,
+                                        mode = if (edge == TrimEdge.LEFT) LayerDragMode.TRIM_LEFT else LayerDragMode.TRIM_RIGHT,
+                                        previewTimelineStartUs = nextStart,
+                                        previewTrimStartUs = nextStart,
+                                        previewTrimEndUs = nextEnd,
+                                    )
                                 },
                                 onTrimDragEnd = {
-                                    val committed = activeTrim
-                                    activeTrim = null
-                                    latestOnScrubPosition(null)
+                                    val committed = activeLayerDrag
+                                    activeLayerDrag = null
                                     if (committed != null) {
-                                        onTrimClip(
-                                            committed.clipId,
-                                            committed.previewStartUs,
-                                            committed.previewEndUs,
+                                        onTrimImageOverlay(
+                                            committed.id,
+                                            committed.previewTrimStartUs,
+                                            committed.previewTrimEndUs,
                                         )
                                     }
                                 },
-                                onTrimDragCancel = {
-                                    activeTrim = null
-                                    latestOnScrubPosition(null)
-                                },
+                                onDragCancel = { activeLayerDrag = null },
                                 modifier = Modifier
                                     .offset(x = leftDp)
                                     .width(widthDp)
-                                    .height(VIDEO_TRACK_HEIGHT)
-                                    .zIndex(if (isSelected) 2f else 0f),
+                                    .height(LAYER_LANE_HEIGHT),
                             )
                         }
                     }
 
-                    Spacer(modifier = Modifier.width(if (clips.isEmpty()) 0.dp else 10.dp))
+                    // Audio lanes (32dp each, grouped by laneIndex)
+                    audioLanes.forEach { laneClips ->
+                        Box(
+                            modifier = Modifier
+                                .width(maxOf(trackRowWidthDp, 180.dp))
+                                .height(LAYER_LANE_HEIGHT),
+                        ) {
+                            laneClips.forEach { audioClip ->
+                                val drag = activeLayerDrag?.takeIf {
+                                    it.kind == LayerKind.AUDIO && it.id == audioClip.id
+                                }
+                                val displayTimelineStartUs = drag?.previewTimelineStartUs ?: audioClip.timelineStartUs
+                                val displayTrimStartUs = drag?.previewTrimStartUs ?: audioClip.trimStartUs
+                                val displayTrimEndUs = drag?.previewTrimEndUs ?: audioClip.trimEndUs
+                                val displayDurationUs = (displayTrimEndUs - displayTrimStartUs).coerceAtLeast(0L)
+                                val leftDp = with(density) {
+                                    TimelineGeometry.timeUsToPx(displayTimelineStartUs, pxPerSec).toDp()
+                                }
+                                val widthDp = with(density) {
+                                    TimelineGeometry.timeUsToPx(displayDurationUs, pxPerSec)
+                                        .coerceAtLeast(28f).toDp()
+                                }
+                                val isSelected = audioClip.id == selectedAudioClipId
 
-                    // CapCut-style square + button right after last clip
-                    Box(
+                                DraggableLayerPill(
+                                    id = audioClip.id,
+                                    label = audioClip.displayName,
+                                    durationUs = displayDurationUs,
+                                    icon = Icons.Rounded.MusicNote,
+                                    bgColor = AudioPillBg,
+                                    borderColor = if (isSelected) Color.White else AudioPillBorder,
+                                    isSelected = isSelected,
+                                    pxPerSec = pxPerSec,
+                                    onClick = {
+                                        onSelectAudioClip(if (isSelected) null else audioClip.id)
+                                    },
+                                    onBodyDragStart = {
+                                        if (latestIsPlaying) latestOnPause()
+                                        if (!isSelected) onSelectAudioClip(audioClip.id)
+                                    },
+                                    onBodyDrag = { deltaUs ->
+                                        val nextStart = (audioClip.timelineStartUs + deltaUs).coerceAtLeast(0L)
+                                        activeLayerDrag = ActiveLayerDragState(
+                                            kind = LayerKind.AUDIO,
+                                            id = audioClip.id,
+                                            mode = LayerDragMode.MOVE,
+                                            previewTimelineStartUs = nextStart,
+                                            previewTrimStartUs = audioClip.trimStartUs,
+                                            previewTrimEndUs = audioClip.trimEndUs,
+                                        )
+                                    },
+                                    onBodyDragEnd = {
+                                        val committed = activeLayerDrag
+                                        activeLayerDrag = null
+                                        if (committed != null) {
+                                            onMoveAudioClip(committed.id, committed.previewTimelineStartUs)
+                                        }
+                                    },
+                                    onTrimDrag = { edge, deltaUs ->
+                                        val minDur = TimelineOperations.MIN_CLIP_DURATION_US
+                                        val maxSource = audioClip.sourceDurationUs.coerceAtLeast(minDur)
+                                        val nextTrimStart: Long
+                                        val nextTrimEnd: Long
+                                        if (edge == TrimEdge.LEFT) {
+                                            nextTrimEnd = audioClip.trimEndUs.coerceIn(minDur, maxSource)
+                                            nextTrimStart = (audioClip.trimStartUs + deltaUs)
+                                                .coerceIn(0L, nextTrimEnd - minDur)
+                                        } else {
+                                            nextTrimStart = audioClip.trimStartUs.coerceIn(0L, maxSource - minDur)
+                                            nextTrimEnd = (audioClip.trimEndUs + deltaUs)
+                                                .coerceIn(nextTrimStart + minDur, maxSource)
+                                        }
+                                        activeLayerDrag = ActiveLayerDragState(
+                                            kind = LayerKind.AUDIO,
+                                            id = audioClip.id,
+                                            mode = if (edge == TrimEdge.LEFT) LayerDragMode.TRIM_LEFT else LayerDragMode.TRIM_RIGHT,
+                                            previewTimelineStartUs = audioClip.timelineStartUs,
+                                            previewTrimStartUs = nextTrimStart,
+                                            previewTrimEndUs = nextTrimEnd,
+                                        )
+                                    },
+                                    onTrimDragEnd = {
+                                        val committed = activeLayerDrag
+                                        activeLayerDrag = null
+                                        if (committed != null) {
+                                            onTrimAudioClip(
+                                                committed.id,
+                                                committed.previewTrimStartUs,
+                                                committed.previewTrimEndUs,
+                                            )
+                                        }
+                                    },
+                                    onDragCancel = { activeLayerDrag = null },
+                                    modifier = Modifier
+                                        .offset(x = leftDp)
+                                        .width(widthDp)
+                                        .height(LAYER_LANE_HEIGHT)
+                                        .zIndex(if (isSelected) 2f else 0f),
+                                )
+                            }
+                        }
+                    }
+
+                    // Muted + Add audio trigger row
+                    Row(
                         modifier = Modifier
-                            .size(48.dp)
+                            .width(maxOf(trackRowWidthDp, 180.dp))
+                            .height(LAYER_LANE_HEIGHT)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(TimelineSurface)
-                            .border(1.dp, TimelineBorder, RoundedCornerShape(8.dp))
-                            .clickable(enabled = !isImporting, onClick = onAddClipClick),
-                        contentAlignment = Alignment.Center,
+                            .background(TimelineSurface.copy(alpha = 0.55f))
+                            .border(1.dp, TimelineBorder.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                            .clickable(onClick = onAddAudioClick)
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (isImporting) {
-                            CircularProgressIndicator(
-                                color = TimelineAccent,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = "Add video clips",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.MusicNote,
+                            contentDescription = null,
+                            tint = TimelineTextMuted,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "+ Add audio",
+                            color = TimelineTextMuted,
+                            fontSize = 12.sp,
+                        )
                     }
-                }
-
-                // Muted + Add audio lane directly beneath video track
-                Row(
-                    modifier = Modifier
-                        .width(maxOf(trackRowWidthDp, 180.dp))
-                        .height(AUDIO_LANE_HEIGHT)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(TimelineSurface.copy(alpha = 0.55f))
-                        .border(1.dp, TimelineBorder.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
-                        .clickable(onClick = onAddAudioClick)
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MusicNote,
-                        contentDescription = null,
-                        tint = TimelineTextMuted,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "+ Add audio",
-                        color = TimelineTextMuted,
-                        fontSize = 12.sp,
-                    )
                 }
             }
         }
 
-        // Fixed center white playhead (2dp wide) spanning ruler and tracks
+        // Fixed center white playhead (2dp wide) spanning ruler and all tracks
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -466,6 +745,175 @@ fun FilmstripTimeline(
                     .background(Color.White),
             )
         }
+    }
+}
+
+@Composable
+private fun DraggableLayerPill(
+    id: String,
+    label: String,
+    durationUs: Long,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    bgColor: Color,
+    borderColor: Color,
+    isSelected: Boolean,
+    pxPerSec: Float,
+    onClick: () -> Unit,
+    onBodyDragStart: () -> Unit,
+    onBodyDrag: (deltaUs: Long) -> Unit,
+    onBodyDragEnd: () -> Unit,
+    onTrimDrag: (edge: TrimEdge, deltaUs: Long) -> Unit,
+    onTrimDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val latestPxPerSec by rememberUpdatedState(pxPerSec)
+    val latestOnBodyDragStart by rememberUpdatedState(onBodyDragStart)
+    val latestOnBodyDrag by rememberUpdatedState(onBodyDrag)
+    val latestOnBodyDragEnd by rememberUpdatedState(onBodyDragEnd)
+    val latestOnTrimDrag by rememberUpdatedState(onTrimDrag)
+    val latestOnTrimDragEnd by rememberUpdatedState(onTrimDragEnd)
+    val latestOnDragCancel by rememberUpdatedState(onDragCancel)
+
+    val pillShape = RoundedCornerShape(6.dp)
+
+    Box(modifier = modifier) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(pillShape)
+                .background(bgColor)
+                .border(
+                    width = if (isSelected) 1.5.dp else 1.dp,
+                    color = borderColor,
+                    shape = pillShape,
+                )
+                .clickable(onClick = onClick)
+                .then(
+                    if (isSelected) {
+                        Modifier.pointerInput(id, isSelected) {
+                            var accumulatedPx = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = {
+                                    accumulatedPx = 0f
+                                    latestOnBodyDragStart()
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    accumulatedPx += dragAmount
+                                    latestOnBodyDrag(signedPxToDeltaUs(accumulatedPx, latestPxPerSec))
+                                },
+                                onDragEnd = { latestOnBodyDragEnd() },
+                                onDragCancel = { latestOnDragCancel() },
+                            )
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(horizontal = if (isSelected) 14.dp else 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = 0.9f),
+                modifier = Modifier.size(13.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = label,
+                color = Color.White,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = formatClipSeconds(durationUs),
+                color = Color.White.copy(alpha = 0.72f),
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+            )
+        }
+
+        if (isSelected) {
+            LayerTrimHandle(
+                edge = TrimEdge.LEFT,
+                onDragStart = onBodyDragStart,
+                onDragDeltaPx = { deltaPx ->
+                    latestOnTrimDrag(TrimEdge.LEFT, signedPxToDeltaUs(deltaPx, latestPxPerSec))
+                },
+                onDragEnd = latestOnTrimDragEnd,
+                onDragCancel = latestOnDragCancel,
+                modifier = Modifier.align(Alignment.CenterStart),
+            )
+            LayerTrimHandle(
+                edge = TrimEdge.RIGHT,
+                onDragStart = onBodyDragStart,
+                onDragDeltaPx = { deltaPx ->
+                    latestOnTrimDrag(TrimEdge.RIGHT, signedPxToDeltaUs(deltaPx, latestPxPerSec))
+                },
+                onDragEnd = latestOnTrimDragEnd,
+                onDragCancel = latestOnDragCancel,
+                modifier = Modifier.align(Alignment.CenterEnd),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LayerTrimHandle(
+    edge: TrimEdge,
+    onDragStart: () -> Unit,
+    onDragDeltaPx: (Float) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val latestOnDragStart by rememberUpdatedState(onDragStart)
+    val latestOnDragDelta by rememberUpdatedState(onDragDeltaPx)
+    val latestOnDragEnd by rememberUpdatedState(onDragEnd)
+    val latestOnDragCancel by rememberUpdatedState(onDragCancel)
+
+    val shape = if (edge == TrimEdge.LEFT) {
+        RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp)
+    } else {
+        RoundedCornerShape(topEnd = 6.dp, bottomEnd = 6.dp)
+    }
+
+    Box(
+        modifier = modifier
+            .width(LAYER_HANDLE_VISUAL_WIDTH)
+            .fillMaxHeight()
+            .background(Color.White, shape)
+            .pointerInput(edge) {
+                var accumulatedPx = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        accumulatedPx = 0f
+                        latestOnDragStart()
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        accumulatedPx += dragAmount
+                        latestOnDragDelta(accumulatedPx)
+                    },
+                    onDragEnd = { latestOnDragEnd() },
+                    onDragCancel = { latestOnDragCancel() },
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(2.dp)
+                .height(12.dp)
+                .background(TimelineHandleGrip, RoundedCornerShape(1.dp)),
+        )
     }
 }
 

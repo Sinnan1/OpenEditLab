@@ -12,7 +12,9 @@ import com.yourorg.appname.core.lyrics.OfflineLyricsGenerator
 import com.yourorg.appname.core.lyrics.WhisperModelTier
 import com.yourorg.appname.core.model.AdjustmentParams
 import com.yourorg.appname.core.model.AspectRatio
+import com.yourorg.appname.core.model.AudioClip
 import com.yourorg.appname.core.model.EffectNode
+import com.yourorg.appname.core.model.ImageOverlay
 import com.yourorg.appname.core.model.LyricCue
 import com.yourorg.appname.core.model.Project
 import com.yourorg.appname.core.model.TimelineOperations
@@ -188,7 +190,34 @@ class EditorViewModel(
     }
 
     fun onSelectClip(clipId: String?) {
-        _uiState.update { it.copy(selectedClipId = clipId) }
+        val next = if (clipId == null) {
+            TimelineSelection.None
+        } else {
+            TimelineSelection.VideoClipSelection(clipId)
+        }
+        _uiState.update { it.copy(selection = next) }
+    }
+
+    fun onSelectAudioClip(clipId: String?) {
+        val next = if (clipId == null) {
+            TimelineSelection.None
+        } else {
+            TimelineSelection.AudioClipSelection(clipId)
+        }
+        _uiState.update { it.copy(selection = next) }
+    }
+
+    fun onSelectImageOverlay(overlayId: String?) {
+        val next = if (overlayId == null) {
+            TimelineSelection.None
+        } else {
+            TimelineSelection.ImageOverlaySelection(overlayId)
+        }
+        _uiState.update { it.copy(selection = next) }
+    }
+
+    fun onClearSelection() {
+        _uiState.update { it.copy(selection = TimelineSelection.None) }
     }
 
     fun onSelectClipAtPosition(positionUs: Long) {
@@ -198,7 +227,7 @@ class EditorViewModel(
             return
         }
         val match = findClipAtPosition(project, positionUs) ?: project.videoClips.lastOrNull()
-        _uiState.update { it.copy(selectedClipId = match?.id) }
+        onSelectClip(match?.id)
     }
 
     fun onSplitAtPosition(positionUs: Long) {
@@ -211,7 +240,7 @@ class EditorViewModel(
             }
             return
         }
-        applyEdit(split, selectedClipId = newClipId)
+        applyEdit(split, selection = TimelineSelection.VideoClipSelection(newClipId))
     }
 
     fun onDeleteSelectedClip() {
@@ -219,7 +248,7 @@ class EditorViewModel(
         val targetId = _uiState.value.selectedClipId ?: return
         val deleted = TimelineOperations.deleteClip(current, targetId)
         if (deleted == current) return
-        applyEdit(deleted, selectedClipId = null)
+        applyEdit(deleted, selection = TimelineSelection.None)
     }
 
     fun onTrimClip(
@@ -230,7 +259,165 @@ class EditorViewModel(
         val current = _uiState.value.project ?: return
         val trimmed = TimelineOperations.trimClip(current, clipId, newTrimStartUs, newTrimEndUs)
         if (trimmed == current) return
-        applyEdit(trimmed, selectedClipId = clipId)
+        applyEdit(trimmed, selection = TimelineSelection.VideoClipSelection(clipId))
+    }
+
+    fun onUpdateVideoClipVolume(
+        clipId: String,
+        volume: Float,
+    ) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.updateVideoClipVolume(current, clipId, volume)
+        if (updated == current) return
+        applyEdit(updated, selection = TimelineSelection.VideoClipSelection(clipId))
+    }
+
+    // ---- Audio layer operations ----
+
+    fun onImportAudioUri(
+        uriString: String,
+        displayName: String? = null,
+        insertPositionUs: Long = 0L,
+    ) {
+        val current = _uiState.value.project ?: return
+        viewModelScope.launch {
+            val metadata = runCatching { metadataReader.readAudioMetadata(uriString) }.getOrNull()
+            if (metadata == null || metadata.durationUs <= 0L) {
+                _uiState.update { it.copy(snackbarMessage = "Could not read selected audio file") }
+                return@launch
+            }
+            val latestProject = _uiState.value.project ?: current
+            val audioId = idGenerator()
+            val clip = AudioClip(
+                id = audioId,
+                sourceUri = uriString,
+                sourceDurationUs = metadata.durationUs,
+                timelineStartUs = insertPositionUs.coerceAtLeast(0L),
+                trimStartUs = 0L,
+                trimEndUs = metadata.durationUs,
+                volume = 1f,
+                displayName = displayName?.takeIf { it.isNotBlank() } ?: metadata.displayName,
+            )
+            val updated = TimelineOperations.addAudioClip(latestProject, clip)
+            applyEdit(updated, selection = TimelineSelection.AudioClipSelection(audioId))
+        }
+    }
+
+    fun onMoveAudioClip(clipId: String, newTimelineStartUs: Long) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.moveAudioClip(current, clipId, newTimelineStartUs)
+        if (updated == current) return
+        applyEdit(updated, selection = TimelineSelection.AudioClipSelection(clipId))
+    }
+
+    fun onTrimAudioClip(clipId: String, newTrimStartUs: Long, newTrimEndUs: Long) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.trimAudioClip(current, clipId, newTrimStartUs, newTrimEndUs)
+        if (updated == current) return
+        applyEdit(updated, selection = TimelineSelection.AudioClipSelection(clipId))
+    }
+
+    fun onUpdateAudioClipVolume(clipId: String, volume: Float) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.updateAudioClipVolume(current, clipId, volume)
+        if (updated == current) return
+        applyEdit(updated, selection = TimelineSelection.AudioClipSelection(clipId))
+    }
+
+    fun onDeleteAudioClip(clipId: String) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.deleteAudioClip(current, clipId)
+        if (updated == current) return
+        val nextSelection = if (_uiState.value.selectedAudioClipId == clipId) {
+            TimelineSelection.None
+        } else {
+            _uiState.value.selection
+        }
+        applyEdit(updated, selection = nextSelection)
+    }
+
+    // ---- Image overlay layer operations ----
+
+    fun onImportImageOverlayUri(
+        uriString: String,
+        displayName: String = "Overlay",
+        insertPositionUs: Long = 0L,
+    ) {
+        val current = _uiState.value.project ?: return
+        val startUs = insertPositionUs.coerceAtLeast(0L)
+        val totalUs = current.totalDurationUs
+        val defaultDurationUs = DEFAULT_IMAGE_OVERLAY_DURATION_US
+        val endUs = if (totalUs >= TimelineOperations.MIN_CLIP_DURATION_US) {
+            (startUs + defaultDurationUs).coerceAtMost(totalUs)
+                .coerceAtLeast(startUs + TimelineOperations.MIN_CLIP_DURATION_US)
+        } else {
+            startUs + defaultDurationUs
+        }
+        val overlayId = idGenerator()
+        val overlay = ImageOverlay(
+            id = overlayId,
+            sourceUri = uriString,
+            displayName = displayName.ifBlank { "Overlay" },
+            startUs = startUs,
+            endUs = endUs,
+        )
+        val updated = TimelineOperations.addImageOverlay(current, overlay)
+        applyEdit(updated, selection = TimelineSelection.ImageOverlaySelection(overlayId))
+    }
+
+    fun onMoveImageOverlay(overlayId: String, newStartUs: Long) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.moveImageOverlay(current, overlayId, newStartUs)
+        if (updated == current) return
+        applyEdit(updated, selection = TimelineSelection.ImageOverlaySelection(overlayId))
+    }
+
+    fun onTrimImageOverlay(overlayId: String, newStartUs: Long, newEndUs: Long) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.trimImageOverlay(current, overlayId, newStartUs, newEndUs)
+        if (updated == current) return
+        applyEdit(updated, selection = TimelineSelection.ImageOverlaySelection(overlayId))
+    }
+
+    fun onUpdateImageOverlayTransform(
+        overlayId: String,
+        xNorm: Float? = null,
+        yNorm: Float? = null,
+        scale: Float? = null,
+        rotationDegrees: Float? = null,
+        opacity: Float? = null,
+    ) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.updateImageOverlayTransform(
+            project = current,
+            overlayId = overlayId,
+            xNorm = xNorm,
+            yNorm = yNorm,
+            scale = scale,
+            rotationDegrees = rotationDegrees,
+            opacity = opacity,
+        )
+        if (updated == current) return
+        applyEdit(updated, selection = TimelineSelection.ImageOverlaySelection(overlayId))
+    }
+
+    fun onReorderImageOverlay(overlayId: String, bringForward: Boolean) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.reorderImageOverlay(current, overlayId, bringForward)
+        if (updated == current) return
+        applyEdit(updated, selection = TimelineSelection.ImageOverlaySelection(overlayId))
+    }
+
+    fun onDeleteImageOverlay(overlayId: String) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.deleteImageOverlay(current, overlayId)
+        if (updated == current) return
+        val nextSelection = if (_uiState.value.selectedImageOverlayId == overlayId) {
+            TimelineSelection.None
+        } else {
+            _uiState.value.selection
+        }
+        applyEdit(updated, selection = nextSelection)
     }
 
     fun onUpdateClipAdjustments(
@@ -240,7 +427,7 @@ class EditorViewModel(
         val current = _uiState.value.project ?: return
         val updated = TimelineOperations.updateClipAdjustments(current, clipId, adjustments)
         if (updated == current) return
-        applyEdit(updated, selectedClipId = clipId)
+        applyEdit(updated, selection = TimelineSelection.VideoClipSelection(clipId))
     }
 
     fun onApplyOrToggleEffect(
@@ -262,7 +449,7 @@ class EditorViewModel(
             TimelineOperations.setClipEffect(current, clipId, node)
         }
         if (updated == current) return
-        applyEdit(updated, selectedClipId = clipId)
+        applyEdit(updated, selection = TimelineSelection.VideoClipSelection(clipId))
     }
 
     fun onUpdateEffectIntensity(
@@ -281,7 +468,7 @@ class EditorViewModel(
             existing.copy(intensity = clamped),
         )
         if (updated == current) return
-        applyEdit(updated, selectedClipId = clipId)
+        applyEdit(updated, selection = TimelineSelection.VideoClipSelection(clipId))
     }
 
     fun onRemoveEffect(
@@ -291,14 +478,14 @@ class EditorViewModel(
         val current = _uiState.value.project ?: return
         val updated = TimelineOperations.removeClipEffect(current, clipId, effectId)
         if (updated == current) return
-        applyEdit(updated, selectedClipId = clipId)
+        applyEdit(updated, selection = TimelineSelection.VideoClipSelection(clipId))
     }
 
     fun onClearClipEffects(clipId: String) {
         val current = _uiState.value.project ?: return
         val updated = TimelineOperations.clearClipEffects(current, clipId)
         if (updated == current) return
-        applyEdit(updated, selectedClipId = clipId)
+        applyEdit(updated, selection = TimelineSelection.VideoClipSelection(clipId))
     }
 
     fun onToggleExportPreset() {
@@ -524,7 +711,7 @@ class EditorViewModel(
         val current = _uiState.value.project ?: return
         val updated = TimelineOperations.setLyricCues(current, cues)
         if (updated == current) return
-        applyEdit(updated, selectedClipId = _uiState.value.selectedClipId)
+        applyEdit(updated, selection = _uiState.value.selection)
     }
 
     fun onUpdateLyricCue(cueId: String, text: String) {
@@ -540,21 +727,21 @@ class EditorViewModel(
             newEndUs = existing.endUs,
         )
         if (updated == current) return
-        applyEdit(updated, selectedClipId = _uiState.value.selectedClipId)
+        applyEdit(updated, selection = _uiState.value.selection)
     }
 
     fun onDeleteLyricCue(cueId: String) {
         val current = _uiState.value.project ?: return
         val updated = TimelineOperations.deleteLyricCue(current, cueId)
         if (updated == current) return
-        applyEdit(updated, selectedClipId = _uiState.value.selectedClipId)
+        applyEdit(updated, selection = _uiState.value.selection)
     }
 
     fun onClearLyrics() {
         val current = _uiState.value.project ?: return
         val updated = TimelineOperations.clearLyricCues(current)
         if (updated == current) return
-        applyEdit(updated, selectedClipId = _uiState.value.selectedClipId)
+        applyEdit(updated, selection = _uiState.value.selection)
     }
 
     fun onCycleAspectRatio() {
@@ -564,18 +751,16 @@ class EditorViewModel(
             AspectRatio.LANDSCAPE_16_9 -> AspectRatio.SQUARE_1_1
             AspectRatio.SQUARE_1_1 -> AspectRatio.PORTRAIT_9_16
         }
-        applyEdit(current.copy(aspectRatio = nextRatio), selectedClipId = _uiState.value.selectedClipId)
+        applyEdit(current.copy(aspectRatio = nextRatio), selection = _uiState.value.selection)
     }
 
     fun onUndo() {
         val restored = undoRedoStack.undo() ?: return
-        val selectedStillExists = _uiState.value.selectedClipId?.let { id ->
-            restored.videoClips.any { it.id == id }
-        } == true
+        val nextSelection = validateSelection(_uiState.value.selection, restored)
         _uiState.update {
             it.copy(
                 project = restored,
-                selectedClipId = if (selectedStillExists) it.selectedClipId else null,
+                selection = nextSelection,
                 canUndo = undoRedoStack.canUndo,
                 canRedo = undoRedoStack.canRedo,
             )
@@ -585,13 +770,11 @@ class EditorViewModel(
 
     fun onRedo() {
         val restored = undoRedoStack.redo() ?: return
-        val selectedStillExists = _uiState.value.selectedClipId?.let { id ->
-            restored.videoClips.any { it.id == id }
-        } == true
+        val nextSelection = validateSelection(_uiState.value.selection, restored)
         _uiState.update {
             it.copy(
                 project = restored,
-                selectedClipId = if (selectedStillExists) it.selectedClipId else null,
+                selection = nextSelection,
                 canUndo = undoRedoStack.canUndo,
                 canRedo = undoRedoStack.canRedo,
             )
@@ -644,19 +827,32 @@ class EditorViewModel(
 
     private fun applyEdit(
         updatedProject: Project,
-        selectedClipId: String?,
+        selection: TimelineSelection,
     ) {
         val timestamped = updatedProject.copy(updatedAtEpochMs = clockEpochMs())
         undoRedoStack.push(timestamped)
         _uiState.update {
             it.copy(
                 project = timestamped,
-                selectedClipId = selectedClipId,
+                selection = selection,
                 canUndo = undoRedoStack.canUndo,
                 canRedo = undoRedoStack.canRedo,
             )
         }
         scheduleAutoSave()
+    }
+
+    private fun validateSelection(
+        selection: TimelineSelection,
+        project: Project,
+    ): TimelineSelection = when (selection) {
+        TimelineSelection.None -> TimelineSelection.None
+        is TimelineSelection.VideoClipSelection ->
+            if (project.videoClips.any { it.id == selection.clipId }) selection else TimelineSelection.None
+        is TimelineSelection.AudioClipSelection ->
+            if (project.audioClips.any { it.id == selection.clipId }) selection else TimelineSelection.None
+        is TimelineSelection.ImageOverlaySelection ->
+            if (project.imageOverlays.any { it.id == selection.overlayId }) selection else TimelineSelection.None
     }
 
     private fun scheduleAutoSave() {
@@ -689,6 +885,7 @@ class EditorViewModel(
 
     companion object {
         const val AUTO_SAVE_DEBOUNCE_MS = 400L
+        const val DEFAULT_IMAGE_OVERLAY_DURATION_US = 3_000_000L
 
         fun factory(
             projectId: String,

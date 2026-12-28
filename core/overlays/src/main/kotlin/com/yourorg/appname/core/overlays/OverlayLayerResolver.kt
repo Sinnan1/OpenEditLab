@@ -1,0 +1,67 @@
+package com.yourorg.appname.core.overlays
+
+import com.yourorg.appname.core.model.ImageOverlay
+import java.util.Locale
+
+/**
+ * Pure, JVM-testable overlay layer resolution and frame signature calculation.
+ *
+ * Designed so Step 9B can add `TextOverlay` and `LyricCue` resolution in the
+ * exact same pass without changing the compositor contract.
+ */
+object OverlayLayerResolver {
+
+    const val MIN_VISIBLE_OPACITY: Float = 0.001f
+
+    /**
+     * Returns image overlays active at [presentationTimeUs] with visible opacity,
+     * sorted back-to-front by [ImageOverlay.zIndex] ascending then [ImageOverlay.id].
+     */
+    fun resolveActiveImageOverlays(
+        overlays: List<ImageOverlay>,
+        presentationTimeUs: Long,
+    ): List<ImageOverlay> {
+        if (overlays.isEmpty()) return emptyList()
+        return overlays
+            .filter { overlay ->
+                presentationTimeUs >= overlay.startUs &&
+                    presentationTimeUs < overlay.endUs &&
+                    overlay.opacity > MIN_VISIBLE_OPACITY
+            }
+            .sortedWith(compareBy<ImageOverlay> { it.zIndex }.thenBy { it.id })
+    }
+
+    /**
+     * Computes a deterministic signature for the current frame's active image overlays
+     * so identical consecutive frames skip Canvas redraws and GPU texture re-uploads.
+     */
+    fun computeOverlayFrameSignature(
+        activeImages: List<ImageOverlay>,
+    ): String {
+        if (activeImages.isEmpty()) return ""
+        val sb = StringBuilder(activeImages.size * 64)
+        for (i in activeImages.indices) {
+            val img = activeImages[i]
+            if (i > 0) sb.append('|')
+            sb.append(img.id)
+                .append(':')
+                .append(img.sourceUri)
+                .append(':')
+                .append(img.zIndex)
+                .append(':')
+                .append(formatQuantized(img.xNorm))
+                .append(':')
+                .append(formatQuantized(img.yNorm))
+                .append(':')
+                .append(formatQuantized(img.scale))
+                .append(':')
+                .append(formatQuantized(img.rotationDegrees))
+                .append(':')
+                .append(formatQuantized(img.opacity))
+        }
+        return sb.toString()
+    }
+
+    private fun formatQuantized(value: Float): String =
+        String.format(Locale.US, "%.4f", value)
+}

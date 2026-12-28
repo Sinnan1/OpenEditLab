@@ -3,6 +3,10 @@ package com.yourorg.appname.core.model
 /** Pure, side-effect-free timeline editing operations on [Project]. */
 object TimelineOperations {
     const val MIN_CLIP_DURATION_US: Long = 200_000L
+    const val MIN_VOLUME: Float = 0f
+    const val MAX_VOLUME: Float = 2f
+    const val MIN_OVERLAY_SCALE: Float = 0.05f
+    const val MAX_OVERLAY_SCALE: Float = 3.0f
 
     fun appendClip(project: Project, clip: VideoClip): Project =
         project.copy(videoClips = project.videoClips + clip)
@@ -95,6 +99,249 @@ object TimelineOperations {
         if (clipIndex == -1) return project
         val updated = project.videoClips[clipIndex].copy(adjustments = adjustments)
         return project.replaceClipAt(clipIndex, updated)
+    }
+
+    fun updateVideoClipVolume(
+        project: Project,
+        clipId: String,
+        volume: Float,
+    ): Project {
+        val clipIndex = project.videoClips.indexOfFirst { it.id == clipId }
+        if (clipIndex == -1) return project
+        val clampedVolume = volume.coerceIn(MIN_VOLUME, MAX_VOLUME)
+        val clip = project.videoClips[clipIndex]
+        if (clip.volume == clampedVolume) return project
+        return project.replaceClipAt(clipIndex, clip.copy(volume = clampedVolume))
+    }
+
+    // ---- Audio layers ----
+
+    fun addAudioClip(
+        project: Project,
+        clip: AudioClip,
+    ): Project {
+        val safeStart = clip.timelineStartUs.coerceAtLeast(0L)
+        val safeSource = clip.sourceDurationUs.coerceAtLeast(0L)
+        val safeTrimStart = clip.trimStartUs.coerceIn(0L, safeSource)
+        val safeTrimEnd = clip.trimEndUs.coerceIn(safeTrimStart, safeSource)
+        val durationUs = (safeTrimEnd - safeTrimStart).coerceAtLeast(0L)
+        val lane = findLowestFreeAudioLane(
+            existing = project.audioClips,
+            startUs = safeStart,
+            endUs = safeStart + durationUs,
+            excludeClipId = clip.id,
+        )
+        val normalized = clip.copy(
+            sourceDurationUs = safeSource,
+            timelineStartUs = safeStart,
+            trimStartUs = safeTrimStart,
+            trimEndUs = safeTrimEnd,
+            volume = clip.volume.coerceIn(MIN_VOLUME, MAX_VOLUME),
+            laneIndex = lane,
+        )
+        return project.copy(audioClips = project.audioClips + normalized)
+    }
+
+    fun moveAudioClip(
+        project: Project,
+        clipId: String,
+        newTimelineStartUs: Long,
+    ): Project {
+        val index = project.audioClips.indexOfFirst { it.id == clipId }
+        if (index == -1) return project
+        val clip = project.audioClips[index]
+        val clampedStart = newTimelineStartUs.coerceAtLeast(0L)
+        val endUs = clampedStart + clip.trimmedDurationUs
+        val newLane = findLowestFreeAudioLane(
+            existing = project.audioClips,
+            startUs = clampedStart,
+            endUs = endUs,
+            excludeClipId = clipId,
+        )
+        val updated = clip.copy(timelineStartUs = clampedStart, laneIndex = newLane)
+        if (updated == clip) return project
+        return project.replaceAudioClipAt(index, updated)
+    }
+
+    fun trimAudioClip(
+        project: Project,
+        clipId: String,
+        newTrimStartUs: Long,
+        newTrimEndUs: Long,
+    ): Project {
+        val index = project.audioClips.indexOfFirst { it.id == clipId }
+        if (index == -1) return project
+        val clip = project.audioClips[index]
+        val sourceDurationUs = clip.sourceDurationUs.coerceAtLeast(0L)
+        val (clampedStart, clampedEnd) = if (sourceDurationUs <= MIN_CLIP_DURATION_US) {
+            0L to sourceDurationUs
+        } else {
+            val movedStart = newTrimStartUs != clip.trimStartUs
+            val movedEnd = newTrimEndUs != clip.trimEndUs
+            if (movedStart && !movedEnd) {
+                val end = clip.trimEndUs.coerceIn(MIN_CLIP_DURATION_US, sourceDurationUs)
+                newTrimStartUs.coerceIn(0L, end - MIN_CLIP_DURATION_US) to end
+            } else {
+                val start = newTrimStartUs.coerceIn(0L, sourceDurationUs - MIN_CLIP_DURATION_US)
+                start to newTrimEndUs.coerceIn(start + MIN_CLIP_DURATION_US, sourceDurationUs)
+            }
+        }
+        val newEndTimelineUs = clip.timelineStartUs + (clampedEnd - clampedStart)
+        val newLane = findLowestFreeAudioLane(
+            existing = project.audioClips,
+            startUs = clip.timelineStartUs,
+            endUs = newEndTimelineUs,
+            excludeClipId = clipId,
+        )
+        val updated = clip.copy(
+            trimStartUs = clampedStart,
+            trimEndUs = clampedEnd,
+            laneIndex = newLane,
+        )
+        if (updated == clip) return project
+        return project.replaceAudioClipAt(index, updated)
+    }
+
+    fun updateAudioClipVolume(
+        project: Project,
+        clipId: String,
+        volume: Float,
+    ): Project {
+        val index = project.audioClips.indexOfFirst { it.id == clipId }
+        if (index == -1) return project
+        val clip = project.audioClips[index]
+        val clampedVolume = volume.coerceIn(MIN_VOLUME, MAX_VOLUME)
+        if (clip.volume == clampedVolume) return project
+        return project.replaceAudioClipAt(index, clip.copy(volume = clampedVolume))
+    }
+
+    fun deleteAudioClip(
+        project: Project,
+        clipId: String,
+    ): Project {
+        val updated = project.audioClips.filterNot { it.id == clipId }
+        if (updated.size == project.audioClips.size) return project
+        return project.copy(audioClips = updated)
+    }
+
+    // ---- Image overlay layers ----
+
+    fun addImageOverlay(
+        project: Project,
+        overlay: ImageOverlay,
+    ): Project {
+        val nextZ = (project.imageOverlays.maxOfOrNull { it.zIndex } ?: -1) + 1
+        val safeStart = overlay.startUs.coerceAtLeast(0L)
+        val safeEnd = overlay.endUs.coerceAtLeast(safeStart + MIN_CLIP_DURATION_US)
+        val normalized = overlay.copy(
+            startUs = safeStart,
+            endUs = safeEnd,
+            xNorm = overlay.xNorm.coerceIn(0f, 1f),
+            yNorm = overlay.yNorm.coerceIn(0f, 1f),
+            scale = overlay.scale.coerceIn(MIN_OVERLAY_SCALE, MAX_OVERLAY_SCALE),
+            opacity = overlay.opacity.coerceIn(0f, 1f),
+            zIndex = nextZ,
+        )
+        return project.copy(imageOverlays = project.imageOverlays + normalized)
+    }
+
+    fun moveImageOverlay(
+        project: Project,
+        overlayId: String,
+        newStartUs: Long,
+    ): Project {
+        val index = project.imageOverlays.indexOfFirst { it.id == overlayId }
+        if (index == -1) return project
+        val overlay = project.imageOverlays[index]
+        val durationUs = overlay.durationUs
+        val clampedStart = newStartUs.coerceAtLeast(0L)
+        val updated = overlay.copy(startUs = clampedStart, endUs = clampedStart + durationUs)
+        if (updated == overlay) return project
+        return project.replaceImageOverlayAt(index, updated)
+    }
+
+    fun trimImageOverlay(
+        project: Project,
+        overlayId: String,
+        newStartUs: Long,
+        newEndUs: Long,
+    ): Project {
+        val index = project.imageOverlays.indexOfFirst { it.id == overlayId }
+        if (index == -1) return project
+        val overlay = project.imageOverlays[index]
+        val movedStart = newStartUs != overlay.startUs
+        val movedEnd = newEndUs != overlay.endUs
+        val clampedStart: Long
+        val clampedEnd: Long
+        if (movedStart && !movedEnd) {
+            clampedEnd = overlay.endUs.coerceAtLeast(MIN_CLIP_DURATION_US)
+            clampedStart = newStartUs.coerceIn(0L, clampedEnd - MIN_CLIP_DURATION_US)
+        } else {
+            clampedStart = newStartUs.coerceAtLeast(0L)
+            clampedEnd = newEndUs.coerceAtLeast(clampedStart + MIN_CLIP_DURATION_US)
+        }
+        val updated = overlay.copy(startUs = clampedStart, endUs = clampedEnd)
+        if (updated == overlay) return project
+        return project.replaceImageOverlayAt(index, updated)
+    }
+
+    fun updateImageOverlayTransform(
+        project: Project,
+        overlayId: String,
+        xNorm: Float? = null,
+        yNorm: Float? = null,
+        scale: Float? = null,
+        rotationDegrees: Float? = null,
+        opacity: Float? = null,
+    ): Project {
+        val index = project.imageOverlays.indexOfFirst { it.id == overlayId }
+        if (index == -1) return project
+        val overlay = project.imageOverlays[index]
+        val updated = overlay.copy(
+            xNorm = (xNorm ?: overlay.xNorm).coerceIn(0f, 1f),
+            yNorm = (yNorm ?: overlay.yNorm).coerceIn(0f, 1f),
+            scale = (scale ?: overlay.scale).coerceIn(MIN_OVERLAY_SCALE, MAX_OVERLAY_SCALE),
+            rotationDegrees = rotationDegrees ?: overlay.rotationDegrees,
+            opacity = (opacity ?: overlay.opacity).coerceIn(0f, 1f),
+        )
+        if (updated == overlay) return project
+        return project.replaceImageOverlayAt(index, updated)
+    }
+
+    fun reorderImageOverlay(
+        project: Project,
+        overlayId: String,
+        bringForward: Boolean,
+    ): Project {
+        if (project.imageOverlays.size < 2) return project
+        val sorted = project.imageOverlays.sortedWith(compareBy<ImageOverlay> { it.zIndex }.thenBy { it.id })
+        val pos = sorted.indexOfFirst { it.id == overlayId }
+        if (pos == -1) return project
+        val targetPos = if (bringForward) pos + 1 else pos - 1
+        if (targetPos !in sorted.indices) return project
+
+        // Re-index deterministically 0..n-1 and swap the adjacent pair so duplicate zIndex values never stall.
+        val reordered = sorted.toMutableList()
+        val temp = reordered[pos]
+        reordered[pos] = reordered[targetPos]
+        reordered[targetPos] = temp
+
+        val updatedById = reordered.mapIndexed { idx, item ->
+            item.id to item.copy(zIndex = idx)
+        }.toMap()
+
+        val result = project.imageOverlays.map { updatedById.getValue(it.id) }
+        if (result == project.imageOverlays) return project
+        return project.copy(imageOverlays = result)
+    }
+
+    fun deleteImageOverlay(
+        project: Project,
+        overlayId: String,
+    ): Project {
+        val updated = project.imageOverlays.filterNot { it.id == overlayId }
+        if (updated.size == project.imageOverlays.size) return project
+        return project.copy(imageOverlays = updated)
     }
 
     fun setClipEffect(
@@ -196,9 +443,38 @@ object TimelineOperations {
         return null
     }
 
+    private fun findLowestFreeAudioLane(
+        existing: List<AudioClip>,
+        startUs: Long,
+        endUs: Long,
+        excludeClipId: String,
+    ): Int {
+        val others = existing.filter { it.id != excludeClipId }
+        var lane = 0
+        while (true) {
+            val overlaps = others.any { other ->
+                other.laneIndex == lane && startUs < other.timelineEndUs && endUs > other.timelineStartUs
+            }
+            if (!overlaps) return lane
+            lane++
+        }
+    }
+
     private fun Project.replaceClipAt(index: Int, clip: VideoClip): Project {
         val updatedClips = videoClips.toMutableList()
         updatedClips[index] = clip
         return copy(videoClips = updatedClips)
+    }
+
+    private fun Project.replaceAudioClipAt(index: Int, clip: AudioClip): Project {
+        val updatedClips = audioClips.toMutableList()
+        updatedClips[index] = clip
+        return copy(audioClips = updatedClips)
+    }
+
+    private fun Project.replaceImageOverlayAt(index: Int, overlay: ImageOverlay): Project {
+        val updated = imageOverlays.toMutableList()
+        updated[index] = overlay
+        return copy(imageOverlays = updated)
     }
 }

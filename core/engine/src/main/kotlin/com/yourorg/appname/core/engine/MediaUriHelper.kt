@@ -3,6 +3,8 @@ package com.yourorg.appname.core.engine
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -10,11 +12,11 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Safely preserves read access to picked video URIs.
+ * Safely preserves read access to picked video, audio, and image overlay URIs.
  *
  * Attempts [android.content.ContentResolver.takePersistableUriPermission] first;
  * if the source provider does not allow persistable grants (common with the
- * Android Photo Picker), copies the video into app-private project storage.
+ * Android Photo Picker), copies the media file into app-private project storage.
  */
 object MediaUriHelper {
     private const val PROJECTS_DIR_NAME = "projects"
@@ -26,6 +28,60 @@ object MediaUriHelper {
         clipId: String,
         sourceUri: Uri,
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ): Uri? = persistOrCopyUri(
+        context = context,
+        projectId = projectId,
+        fileBaseName = clipId,
+        fallbackExt = "mp4",
+        sourceUri = sourceUri,
+        ioDispatcher = ioDispatcher,
+    )
+
+    suspend fun importAudioUri(
+        context: Context,
+        projectId: String,
+        audioId: String,
+        sourceUri: Uri,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ): Pair<Uri, String>? = withContext(ioDispatcher) {
+        val displayName = resolveDisplayName(context, sourceUri) ?: "Audio"
+        val imported = persistOrCopyUri(
+            context = context,
+            projectId = projectId,
+            fileBaseName = "audio_$audioId",
+            fallbackExt = "m4a",
+            sourceUri = sourceUri,
+            ioDispatcher = ioDispatcher,
+        ) ?: return@withContext null
+        imported to displayName
+    }
+
+    suspend fun importImageOverlayUri(
+        context: Context,
+        projectId: String,
+        overlayId: String,
+        sourceUri: Uri,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ): Pair<Uri, String>? = withContext(ioDispatcher) {
+        val displayName = resolveDisplayName(context, sourceUri) ?: "Overlay"
+        val imported = persistOrCopyUri(
+            context = context,
+            projectId = projectId,
+            fileBaseName = "img_$overlayId",
+            fallbackExt = "png",
+            sourceUri = sourceUri,
+            ioDispatcher = ioDispatcher,
+        ) ?: return@withContext null
+        imported to displayName
+    }
+
+    private suspend fun persistOrCopyUri(
+        context: Context,
+        projectId: String,
+        fileBaseName: String,
+        fallbackExt: String,
+        sourceUri: Uri,
+        ioDispatcher: CoroutineDispatcher,
     ): Uri? = withContext(ioDispatcher) {
         if (sourceUri.scheme.equals("file", ignoreCase = true)) {
             return@withContext sourceUri
@@ -49,13 +105,13 @@ object MediaUriHelper {
             return@withContext sourceUri
         }
 
-        // Fallback: copy into filesDir/projects/<projectId>/media/<clipId>.mp4
+        val ext = resolveExtension(context, sourceUri) ?: fallbackExt
         val mediaDir = File(context.filesDir, "$PROJECTS_DIR_NAME/$projectId/$MEDIA_DIR_NAME")
         if (!mediaDir.exists() && !mediaDir.mkdirs()) {
             return@withContext null
         }
-        val destFile = File(mediaDir, "$clipId.mp4")
-        val tempFile = File(mediaDir, "$clipId.mp4.tmp")
+        val destFile = File(mediaDir, "$fileBaseName.$ext")
+        val tempFile = File(mediaDir, "$fileBaseName.$ext.tmp")
 
         return@withContext try {
             val input = context.contentResolver.openInputStream(sourceUri) ?: return@withContext null
@@ -77,5 +133,36 @@ object MediaUriHelper {
             tempFile.delete()
             null
         }
+    }
+
+    fun resolveDisplayName(context: Context, uri: Uri): String? {
+        if (uri.scheme.equals("content", ignoreCase = true)) {
+            val name = runCatching {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+            }.getOrNull()
+            if (!name.isNullOrBlank()) return name
+        }
+        return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+    }
+
+    private fun resolveExtension(context: Context, uri: Uri): String? {
+        val displayName = resolveDisplayName(context, uri)
+        val fromName = displayName?.substringAfterLast('.', missingDelimiterValue = "")
+            ?.lowercase()
+            ?.takeIf { it.isNotBlank() && it.length <= 5 && it.all { ch -> ch.isLetterOrDigit() } }
+        if (fromName != null) return fromName
+
+        val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        return mime?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+            ?.lowercase()
+            ?.takeIf { it.isNotBlank() }
     }
 }

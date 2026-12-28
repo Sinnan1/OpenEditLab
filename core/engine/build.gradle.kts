@@ -23,6 +23,7 @@ android {
 dependencies {
     implementation(project(":core:model"))
     api(project(":core:shaders"))
+    api(project(":core:overlays"))
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.android)
 

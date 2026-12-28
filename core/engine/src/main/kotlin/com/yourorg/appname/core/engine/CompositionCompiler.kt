@@ -1,9 +1,14 @@
 package com.yourorg.appname.core.engine
 
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.DefaultGainProvider
+import androidx.media3.common.audio.GainProcessor
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
@@ -11,17 +16,24 @@ import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import com.yourorg.appname.core.model.AdjustmentParams
 import com.yourorg.appname.core.model.AspectRatio
+import com.yourorg.appname.core.model.AudioClip
+import com.yourorg.appname.core.model.ImageOverlay
 import com.yourorg.appname.core.model.Project
 import com.yourorg.appname.core.model.VideoClip
+import com.yourorg.appname.core.overlays.OverlayBitmapCache
+import com.yourorg.appname.core.overlays.TimelineBitmapOverlay
 import com.yourorg.appname.core.shaders.BuiltInEffectRegistry
 import com.yourorg.appname.core.shaders.ColorAdjustmentEffect
 import com.yourorg.appname.core.shaders.EffectRegistry
+import kotlin.math.abs
 
 /**
  * Compiles an immutable [Project] into a Media3 [Composition].
  *
- * Supports live 60fps shader uniform updates during preview via [liveAdjustmentLookup]
- * (with `skipWhenNeutral = false`) and static no-op-skipping adjustments for export.
+ * Supports:
+ * - Main video sequence with per-clip color adjustments, GLSL effects, and seek-safe [GainProcessor] volume.
+ * - Auxiliary audio-only sequences positioned with [EditedMediaItemSequence.Builder.addGap].
+ * - Composition-level [OverlayEffect] backed by [TimelineBitmapOverlay] for image/PNG layers.
  */
 @OptIn(UnstableApi::class)
 class CompositionCompiler {
@@ -32,6 +44,8 @@ class CompositionCompiler {
         liveAdjustmentLookup: ((clipId: String) -> (() -> AdjustmentParams)?)? = null,
         liveEffectLookup: ((clipId: String, effectId: String) -> (() -> Float)?)? = null,
         effectRegistry: EffectRegistry = BuiltInEffectRegistry,
+        overlayBitmapCache: OverlayBitmapCache? = null,
+        liveImageOverlaysProvider: (() -> List<ImageOverlay>)? = null,
         perClipVideoEffects: (VideoClip) -> List<Effect> = { emptyList() },
     ): Composition? {
         if (project.videoClips.isEmpty()) return null
@@ -84,20 +98,33 @@ class CompositionCompiler {
                 addAll(perClipVideoEffects(clip))
             }
 
+            val isMuted = !clip.hasAudio || clip.volume <= MIN_AUDIBLE_VOLUME
+            val audioProcessors = if (!isMuted) buildVolumeProcessors(clip.volume) else emptyList()
+
             EditedMediaItem.Builder(mediaItem)
                 .setDurationUs(clip.sourceDurationUs.coerceAtLeast(1L))
-                .setRemoveAudio(!clip.hasAudio)
-                .setEffects(Effects(emptyList(), clipEffects))
+                .setRemoveAudio(isMuted)
+                .setEffects(Effects(audioProcessors, clipEffects))
                 .build()
         }
 
-        val anyClipHasAudio = project.videoClips.any { it.hasAudio }
-        val sequence = if (anyClipHasAudio) {
+        val anyClipHasAudio = project.videoClips.any { it.hasAudio && it.volume > MIN_AUDIBLE_VOLUME }
+        val videoSequence = if (anyClipHasAudio) {
             // withAudioAndVideoFrom already sets explicit track types in Media3 1.11.2,
-            // so silent clips with setRemoveAudio(true) are handled safely.
+            // so silent/muted clips with setRemoveAudio(true) are handled safely.
             EditedMediaItemSequence.withAudioAndVideoFrom(editedItems)
         } else {
             EditedMediaItemSequence.withVideoFrom(editedItems)
+        }
+
+        val totalVideoDurationUs = project.totalDurationUs
+        val audioSequences = project.audioClips.mapNotNull { audioClip ->
+            buildAudioLayerSequence(audioClip, totalVideoDurationUs)
+        }
+
+        val allSequences = buildList {
+            add(videoSequence)
+            addAll(audioSequences)
         }
 
         val (width, height) = outputDimensions(project.aspectRatio, targetShortEdgePx)
@@ -107,13 +134,74 @@ class CompositionCompiler {
             Presentation.LAYOUT_SCALE_TO_FIT,
         )
 
-        return Composition.Builder(sequence)
-            .setEffects(Effects(emptyList(), listOf(presentation)))
+        val compositionVideoEffects = buildList<Effect> {
+            add(presentation)
+            if (project.imageOverlays.isNotEmpty() && overlayBitmapCache != null) {
+                val overlaysProvider = liveImageOverlaysProvider ?: { project.imageOverlays }
+                val bitmapOverlay = TimelineBitmapOverlay(
+                    imageOverlaysProvider = overlaysProvider,
+                    bitmapCache = overlayBitmapCache,
+                    canvasWidth = width,
+                    canvasHeight = height,
+                )
+                add(OverlayEffect(listOf(bitmapOverlay)))
+            }
+        }
+
+        return Composition.Builder(allSequences)
+            .setEffects(Effects(emptyList(), compositionVideoEffects))
             .build()
+    }
+
+    private fun buildAudioLayerSequence(
+        clip: AudioClip,
+        totalVideoDurationUs: Long,
+    ): EditedMediaItemSequence? {
+        if (clip.volume <= MIN_AUDIBLE_VOLUME) return null
+        if (clip.timelineStartUs >= totalVideoDurationUs) return null
+
+        val remainingVideoUs = totalVideoDurationUs - clip.timelineStartUs
+        val effectiveDurationUs = minOf(clip.trimmedDurationUs, remainingVideoUs)
+        if (effectiveDurationUs <= 0L) return null
+
+        val effectiveTrimStartUs = clip.trimStartUs.coerceAtLeast(0L)
+        val effectiveTrimEndUs = effectiveTrimStartUs + effectiveDurationUs
+
+        val clipping = MediaItem.ClippingConfiguration.Builder()
+            .setStartPositionUs(effectiveTrimStartUs)
+            .setEndPositionUs(effectiveTrimEndUs)
+            .build()
+
+        val mediaItem = MediaItem.Builder()
+            .setUri(clip.sourceUri)
+            .setClippingConfiguration(clipping)
+            .build()
+
+        val audioProcessors = buildVolumeProcessors(clip.volume)
+        val editedAudioItem = EditedMediaItem.Builder(mediaItem)
+            .setDurationUs(clip.sourceDurationUs.coerceAtLeast(1L))
+            .setRemoveVideo(true)
+            .setEffects(Effects(audioProcessors, emptyList()))
+            .build()
+
+        val builder = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+        if (clip.timelineStartUs > 0L) {
+            builder.addGap(clip.timelineStartUs)
+        }
+        return builder.addItem(editedAudioItem).build()
+    }
+
+    private fun buildVolumeProcessors(volume: Float): List<AudioProcessor> {
+        val safeVolume = volume.coerceIn(0f, 2f)
+        if (abs(safeVolume - 1f) < UNITY_VOLUME_EPSILON) return emptyList()
+        val gainProvider = DefaultGainProvider.Builder(safeVolume).build()
+        return listOf(GainProcessor(gainProvider))
     }
 
     companion object {
         const val DEFAULT_PREVIEW_SHORT_EDGE_PX = 720
+        const val MIN_AUDIBLE_VOLUME = 0.001f
+        private const val UNITY_VOLUME_EPSILON = 0.001f
 
         fun outputDimensions(
             aspectRatio: AspectRatio,

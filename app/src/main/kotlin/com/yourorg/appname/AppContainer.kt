@@ -9,6 +9,7 @@ import com.yourorg.appname.core.lyrics.OfflineLyricsGenerator
 import com.yourorg.appname.core.lyrics.SharedPrefsWhisperPreferences
 import com.yourorg.appname.core.lyrics.WhisperModelManager
 import com.yourorg.appname.core.lyrics.WhisperPreferences
+import com.yourorg.appname.core.overlays.OverlayBitmapCache
 
 /** Manual application-scoped dependency container (zero DI framework overhead). */
 class AppContainer(applicationContext: Context) {
@@ -17,6 +18,9 @@ class AppContainer(applicationContext: Context) {
 
     val metadataReader: MediaMetadataReader =
         AndroidMediaMetadataReader(applicationContext)
+
+    val overlayBitmapCache: OverlayBitmapCache =
+        OverlayBitmapCache(applicationContext)
 
     val whisperPreferences: WhisperPreferences =
         SharedPrefsWhisperPreferences(applicationContext)

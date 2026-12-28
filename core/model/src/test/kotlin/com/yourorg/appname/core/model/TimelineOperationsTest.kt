@@ -209,4 +209,135 @@ class TimelineOperationsTest {
         assertTrue(cleared.lyricCues.isEmpty())
         assertEquals(cleared, TimelineOperations.clearLyricCues(cleared))
     }
+
+    @Test
+    fun updateVideoClipVolumeClampsAndIgnoresNoOp() {
+        val project = baseProject(listOf(clip("c1", 2_000_000L)))
+
+        val boosted = TimelineOperations.updateVideoClipVolume(project, "c1", 5f)
+        assertEquals(2f, boosted.videoClips.single().volume)
+
+        val muted = TimelineOperations.updateVideoClipVolume(boosted, "c1", -1f)
+        assertEquals(0f, muted.videoClips.single().volume)
+
+        assertEquals(muted, TimelineOperations.updateVideoClipVolume(muted, "c1", 0f))
+        assertEquals(muted, TimelineOperations.updateVideoClipVolume(muted, "missing", 1f))
+    }
+
+    @Test
+    fun audioLayerAddLanePackMoveTrimVolumeAndDelete() {
+        val base = baseProject(listOf(clip("v1", 10_000_000L)))
+
+        val a1 = AudioClip(
+            id = "a1",
+            sourceUri = "file:///a1.m4a",
+            sourceDurationUs = 4_000_000L,
+            timelineStartUs = 1_000_000L,
+            trimStartUs = 0L,
+            trimEndUs = 3_000_000L,
+        )
+        val a2Overlapping = AudioClip(
+            id = "a2",
+            sourceUri = "file:///a2.m4a",
+            sourceDurationUs = 4_000_000L,
+            timelineStartUs = 2_000_000L,
+            trimStartUs = 0L,
+            trimEndUs = 2_000_000L,
+        )
+        val a3NonOverlapping = AudioClip(
+            id = "a3",
+            sourceUri = "file:///a3.m4a",
+            sourceDurationUs = 4_000_000L,
+            timelineStartUs = 5_000_000L,
+            trimStartUs = 0L,
+            trimEndUs = 2_000_000L,
+        )
+
+        var project = TimelineOperations.addAudioClip(base, a1)
+        assertEquals(0, project.audioClips.first { it.id == "a1" }.laneIndex)
+
+        project = TimelineOperations.addAudioClip(project, a2Overlapping)
+        assertEquals(1, project.audioClips.first { it.id == "a2" }.laneIndex)
+
+        project = TimelineOperations.addAudioClip(project, a3NonOverlapping)
+        assertEquals(0, project.audioClips.first { it.id == "a3" }.laneIndex)
+
+        // Move a2 after a3 -> packs back to lane 0
+        project = TimelineOperations.moveAudioClip(project, "a2", 8_000_000L)
+        assertEquals(8_000_000L, project.audioClips.first { it.id == "a2" }.timelineStartUs)
+        assertEquals(0, project.audioClips.first { it.id == "a2" }.laneIndex)
+
+        // Move clamps >= 0
+        project = TimelineOperations.moveAudioClip(project, "a1", -500_000L)
+        assertEquals(0L, project.audioClips.first { it.id == "a1" }.timelineStartUs)
+
+        // Trim enforces MIN_CLIP_DURATION_US and bounds
+        project = TimelineOperations.trimAudioClip(project, "a1", 3_950_000L, 4_000_000L)
+        assertEquals(3_800_000L, project.audioClips.first { it.id == "a1" }.trimStartUs)
+        assertEquals(TimelineOperations.MIN_CLIP_DURATION_US, project.audioClips.first { it.id == "a1" }.trimmedDurationUs)
+
+        // Volume clamps 0..2
+        project = TimelineOperations.updateAudioClipVolume(project, "a1", 3.5f)
+        assertEquals(2f, project.audioClips.first { it.id == "a1" }.volume)
+
+        // Delete
+        project = TimelineOperations.deleteAudioClip(project, "a2")
+        assertEquals(listOf("a1", "a3"), project.audioClips.map { it.id })
+    }
+
+    @Test
+    fun imageOverlayAddMoveTrimTransformReorderAndDelete() {
+        val base = baseProject(listOf(clip("v1", 10_000_000L)))
+
+        val o1 = ImageOverlay(id = "o1", sourceUri = "file:///o1.png", startUs = 0L, endUs = 3_000_000L)
+        val o2 = ImageOverlay(id = "o2", sourceUri = "file:///o2.png", startUs = 1_000_000L, endUs = 4_000_000L)
+
+        var project = TimelineOperations.addImageOverlay(base, o1)
+        project = TimelineOperations.addImageOverlay(project, o2)
+        assertEquals(0, project.imageOverlays.first { it.id == "o1" }.zIndex)
+        assertEquals(1, project.imageOverlays.first { it.id == "o2" }.zIndex)
+
+        // Move preserves duration and clamps >= 0
+        project = TimelineOperations.moveImageOverlay(project, "o1", 2_000_000L)
+        assertEquals(2_000_000L, project.imageOverlays.first { it.id == "o1" }.startUs)
+        assertEquals(5_000_000L, project.imageOverlays.first { it.id == "o1" }.endUs)
+
+        project = TimelineOperations.moveImageOverlay(project, "o1", -500_000L)
+        assertEquals(0L, project.imageOverlays.first { it.id == "o1" }.startUs)
+        assertEquals(3_000_000L, project.imageOverlays.first { it.id == "o1" }.endUs)
+
+        // Trim enforces MIN_CLIP_DURATION_US
+        project = TimelineOperations.trimImageOverlay(project, "o1", 2_950_000L, 3_000_000L)
+        assertEquals(2_800_000L, project.imageOverlays.first { it.id == "o1" }.startUs)
+        assertEquals(TimelineOperations.MIN_CLIP_DURATION_US, project.imageOverlays.first { it.id == "o1" }.durationUs)
+
+        // Transform clamps bounds
+        project = TimelineOperations.updateImageOverlayTransform(
+            project = project,
+            overlayId = "o1",
+            xNorm = 1.5f,
+            yNorm = -0.2f,
+            scale = 10f,
+            rotationDegrees = 45f,
+            opacity = 0.5f,
+        )
+        val transformed = project.imageOverlays.first { it.id == "o1" }
+        assertEquals(1f, transformed.xNorm)
+        assertEquals(0f, transformed.yNorm)
+        assertEquals(TimelineOperations.MAX_OVERLAY_SCALE, transformed.scale)
+        assertEquals(45f, transformed.rotationDegrees)
+        assertEquals(0.5f, transformed.opacity)
+
+        // Reorder o1 forward -> swaps zIndex with o2
+        project = TimelineOperations.reorderImageOverlay(project, "o1", bringForward = true)
+        assertEquals(1, project.imageOverlays.first { it.id == "o1" }.zIndex)
+        assertEquals(0, project.imageOverlays.first { it.id == "o2" }.zIndex)
+
+        // Reordering top item forward again is no-op
+        assertEquals(project, TimelineOperations.reorderImageOverlay(project, "o1", bringForward = true))
+
+        // Delete
+        project = TimelineOperations.deleteImageOverlay(project, "o2")
+        assertEquals(listOf("o1"), project.imageOverlays.map { it.id })
+    }
 }

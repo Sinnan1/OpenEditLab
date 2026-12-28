@@ -16,6 +16,7 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import com.yourorg.appname.core.model.Project
+import com.yourorg.appname.core.overlays.OverlayBitmapCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -74,6 +75,7 @@ class ExportManager(context: Context) {
         project: Project,
         preset: ExportPreset,
         compiler: CompositionCompiler = CompositionCompiler(),
+        overlayBitmapCache: OverlayBitmapCache? = null,
     ) {
         if (_state.value is ExportState.Exporting) {
             cancel()
@@ -83,6 +85,7 @@ class ExportManager(context: Context) {
             project = project,
             targetShortEdgePx = preset.shortEdgePx,
             liveAdjustmentLookup = null,
+            overlayBitmapCache = overlayBitmapCache,
         )
         if (composition == null) {
             _state.value = ExportState.Error("Add at least one video clip before exporting")

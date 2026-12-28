@@ -59,6 +59,23 @@ class ProjectSerializationTest {
                     trimStartUs = 1_000_000L,
                     trimEndUs = 4_000_000L,
                     volume = 0.7f,
+                    displayName = "Beat.m4a",
+                    laneIndex = 1,
+                ),
+            ),
+            imageOverlays = listOf(
+                ImageOverlay(
+                    id = "img-1",
+                    sourceUri = "content://media/external/images/1",
+                    displayName = "Logo.png",
+                    startUs = 500_000L,
+                    endUs = 3_500_000L,
+                    xNorm = 0.75f,
+                    yNorm = 0.2f,
+                    scale = 0.35f,
+                    rotationDegrees = -12.5f,
+                    opacity = 0.85f,
+                    zIndex = 2,
                 ),
             ),
             textOverlays = listOf(
@@ -127,5 +144,38 @@ class ProjectSerializationTest {
         assertEquals(1, decoded.videoClips.size)
         assertEquals(2_000_000L, decoded.videoClips.single().trimEndUs)
         assertEquals(2_000_000L, decoded.totalDurationUs)
+        assertTrue(decoded.imageOverlays.isEmpty())
+    }
+
+    @Test
+    fun backwardCompatibilityForLegacyAudioClipWithoutNewFields() {
+        val legacyJson = """
+            {
+              "schemaVersion": 1,
+              "id": "legacy-proj",
+              "name": "Legacy",
+              "createdAtEpochMs": 1000,
+              "updatedAtEpochMs": 2000,
+              "audioClips": [
+                {
+                  "id": "a1",
+                  "sourceUri": "file:///music.mp3",
+                  "sourceDurationUs": 5000000,
+                  "timelineStartUs": 1000000,
+                  "trimStartUs": 500000,
+                  "trimEndUs": 3500000,
+                  "volume": 0.9
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val decoded = ProjectJson.decodeFromString(Project.serializer(), legacyJson)
+        val audio = decoded.audioClips.single()
+        assertEquals("Audio", audio.displayName)
+        assertEquals(0, audio.laneIndex)
+        assertEquals(3_000_000L, audio.trimmedDurationUs)
+        assertEquals(4_000_000L, audio.timelineEndUs)
+        assertTrue(decoded.imageOverlays.isEmpty())
     }
 }

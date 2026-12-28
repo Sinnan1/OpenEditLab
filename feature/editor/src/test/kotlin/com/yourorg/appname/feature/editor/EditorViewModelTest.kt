@@ -1,5 +1,6 @@
 package com.yourorg.appname.feature.editor
 
+import com.yourorg.appname.core.engine.AudioClipMetadata
 import com.yourorg.appname.core.engine.MediaMetadataReader
 import com.yourorg.appname.core.engine.ProjectRepository
 import com.yourorg.appname.core.engine.ProjectSummary
@@ -370,11 +371,118 @@ class EditorViewModelTest {
         assertEquals("Hello", viewModel.uiState.value.project?.lyricCues?.get(0)?.text)
     }
 
+    @Test
+    fun audioLayerImportMoveTrimVolumeDeleteAndUndo() = runTest {
+        val repo = createSeededRepo(emptyProject())
+        val metadataReader = FakeMediaMetadataReader(
+            map = mapOf("file:///v1.mp4" to VideoClipMetadata(10_000_000L, 1080, 1920, 0, true)),
+            audioMap = mapOf("file:///bgm.m4a" to AudioClipMetadata(6_000_000L, "bgm.m4a")),
+        )
+        var nextId = 1
+        val viewModel = EditorViewModel(
+            projectId = "proj-1",
+            projectRepository = repo,
+            metadataReader = metadataReader,
+            clockEpochMs = { 10_000L },
+            idGenerator = { "id-${nextId++}" },
+        )
+        advanceUntilIdle()
+
+        viewModel.onImportVideoUris(listOf("file:///v1.mp4"))
+        advanceUntilIdle()
+
+        viewModel.onImportAudioUri("file:///bgm.m4a", displayName = "BGM", insertPositionUs = 1_000_000L)
+        advanceUntilIdle()
+
+        val audioId = viewModel.uiState.value.selectedAudioClipId!!
+        assertEquals(1, viewModel.uiState.value.project?.audioClips?.size)
+        assertEquals("BGM", viewModel.uiState.value.project?.audioClips?.single()?.displayName)
+        assertEquals(1_000_000L, viewModel.uiState.value.project?.audioClips?.single()?.timelineStartUs)
+
+        viewModel.onMoveAudioClip(audioId, 2_500_000L)
+        advanceUntilIdle()
+        assertEquals(2_500_000L, viewModel.uiState.value.project?.audioClips?.single()?.timelineStartUs)
+
+        viewModel.onTrimAudioClip(audioId, 500_000L, 4_500_000L)
+        advanceUntilIdle()
+        assertEquals(4_000_000L, viewModel.uiState.value.project?.audioClips?.single()?.trimmedDurationUs)
+
+        viewModel.onUpdateAudioClipVolume(audioId, 0.4f)
+        advanceUntilIdle()
+        assertEquals(0.4f, viewModel.uiState.value.project?.audioClips?.single()?.volume)
+
+        viewModel.onDeleteAudioClip(audioId)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.project!!.audioClips.isEmpty())
+        assertEquals(TimelineSelection.None, viewModel.uiState.value.selection)
+
+        // Undo delete -> restores audio clip
+        viewModel.onUndo()
+        advanceUntilIdle()
+        assertEquals(1, viewModel.uiState.value.project?.audioClips?.size)
+    }
+
+    @Test
+    fun imageOverlayImportMoveTrimReorderDeleteAndUndo() = runTest {
+        val repo = createSeededRepo(emptyProject())
+        val metadataReader = FakeMediaMetadataReader(
+            map = mapOf("file:///v1.mp4" to VideoClipMetadata(10_000_000L, 1080, 1920, 0, true)),
+        )
+        var nextId = 1
+        val viewModel = EditorViewModel(
+            projectId = "proj-1",
+            projectRepository = repo,
+            metadataReader = metadataReader,
+            clockEpochMs = { 11_000L },
+            idGenerator = { "id-${nextId++}" },
+        )
+        advanceUntilIdle()
+
+        viewModel.onImportVideoUris(listOf("file:///v1.mp4"))
+        advanceUntilIdle()
+
+        viewModel.onImportImageOverlayUri("file:///logo.png", displayName = "Logo", insertPositionUs = 1_000_000L)
+        viewModel.onImportImageOverlayUri("file:///sticker.png", displayName = "Sticker", insertPositionUs = 2_000_000L)
+        advanceUntilIdle()
+
+        val overlays = viewModel.uiState.value.project!!.imageOverlays
+        assertEquals(2, overlays.size)
+        val firstId = overlays[0].id
+        val secondId = overlays[1].id
+        assertEquals(secondId, viewModel.uiState.value.selectedImageOverlayId)
+
+        viewModel.onMoveImageOverlay(firstId, 3_000_000L)
+        advanceUntilIdle()
+        assertEquals(3_000_000L, viewModel.uiState.value.project!!.imageOverlays.first { it.id == firstId }.startUs)
+        assertEquals(6_000_000L, viewModel.uiState.value.project!!.imageOverlays.first { it.id == firstId }.endUs)
+
+        viewModel.onTrimImageOverlay(firstId, 3_500_000L, 5_000_000L)
+        advanceUntilIdle()
+        assertEquals(1_500_000L, viewModel.uiState.value.project!!.imageOverlays.first { it.id == firstId }.durationUs)
+
+        viewModel.onReorderImageOverlay(firstId, bringForward = true)
+        advanceUntilIdle()
+        assertEquals(1, viewModel.uiState.value.project!!.imageOverlays.first { it.id == firstId }.zIndex)
+
+        viewModel.onDeleteImageOverlay(firstId)
+        advanceUntilIdle()
+        assertEquals(listOf(secondId), viewModel.uiState.value.project!!.imageOverlays.map { it.id })
+
+        // Undo delete -> restores first overlay
+        viewModel.onUndo()
+        advanceUntilIdle()
+        assertEquals(2, viewModel.uiState.value.project!!.imageOverlays.size)
+    }
+
     private class FakeMediaMetadataReader(
         private val map: Map<String, VideoClipMetadata>,
+        private val audioMap: Map<String, AudioClipMetadata> = emptyMap(),
     ) : MediaMetadataReader {
         override suspend fun readVideoMetadata(uriString: String): VideoClipMetadata? =
             map[uriString]
+
+        override suspend fun readAudioMetadata(uriString: String): AudioClipMetadata? =
+            audioMap[uriString]
     }
 
     private class FakeProjectRepository : ProjectRepository {
