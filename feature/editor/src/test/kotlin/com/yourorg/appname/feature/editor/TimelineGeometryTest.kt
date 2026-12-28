@@ -23,7 +23,7 @@ class TimelineGeometryTest {
 
     @Test
     fun timeAndPixelConversionsRoundTrip() {
-        val pxPerSec = TimelineGeometry.DEFAULT_PX_PER_SEC
+        val pxPerSec = TimelineGeometry.defaultPxPerSec(density = 3f)
         val timesUs = listOf(0L, 500_000L, 1_250_000L, 10_000_000L)
 
         for (timeUs in timesUs) {
@@ -36,17 +36,26 @@ class TimelineGeometryTest {
     }
 
     @Test
-    fun computeRulerStepAdaptsAcrossZoomLevels() {
-        assertEquals(500_000L, TimelineGeometry.computeRulerStepUs(TimelineGeometry.MAX_PX_PER_SEC))
-        assertEquals(500_000L, TimelineGeometry.computeRulerStepUs(128f))
-        assertEquals(1_000_000L, TimelineGeometry.computeRulerStepUs(64f))
-        assertEquals(2_000_000L, TimelineGeometry.computeRulerStepUs(32f))
-        assertEquals(5_000_000L, TimelineGeometry.computeRulerStepUs(TimelineGeometry.MIN_PX_PER_SEC))
+    fun computeRulerStepAdaptsAcrossZoomLevelsAndHighDpi() {
+        // 1x density baseline
+        assertEquals(500_000L, TimelineGeometry.computeRulerStepUs(140f, minLabelSpacingPx = 64f))
+        assertEquals(2_000_000L, TimelineGeometry.computeRulerStepUs(48f, minLabelSpacingPx = 64f))
+        assertEquals(5_000_000L, TimelineGeometry.computeRulerStepUs(16f, minLabelSpacingPx = 64f))
 
-        // Every chosen interval must satisfy spacing to prevent label overlap
-        for (pxPerSec in listOf(24f, 32f, 48f, 64f, 128f, 240f)) {
-            val step = TimelineGeometry.computeRulerStepUs(pxPerSec)
-            assertTrue(TimelineGeometry.timeUsToPx(step, pxPerSec) >= 64f)
+        // 3x high-DPI display (e.g. Xiaomi 13): minLabelSpacingPx = 64dp * 3 = 192px
+        val highDensity = 3f
+        val minSpacingPx = TimelineGeometry.DEFAULT_MIN_LABEL_SPACING_DP * highDensity
+        val minPx = TimelineGeometry.minPxPerSec(highDensity)     // 48px/s
+        val defaultPx = TimelineGeometry.defaultPxPerSec(highDensity) // 144px/s
+        val maxPx = TimelineGeometry.maxPxPerSec(highDensity)     // 420px/s
+
+        assertEquals(5_000_000L, TimelineGeometry.computeRulerStepUs(minPx, minSpacingPx))
+        assertEquals(2_000_000L, TimelineGeometry.computeRulerStepUs(defaultPx, minSpacingPx))
+        assertEquals(500_000L, TimelineGeometry.computeRulerStepUs(maxPx, minSpacingPx))
+
+        for (pxPerSec in listOf(minPx, defaultPx, maxPx)) {
+            val step = TimelineGeometry.computeRulerStepUs(pxPerSec, minSpacingPx)
+            assertTrue(TimelineGeometry.timeUsToPx(step, pxPerSec) >= minSpacingPx)
         }
     }
 

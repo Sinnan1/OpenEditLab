@@ -115,10 +115,18 @@ fun FilmstripTimeline(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
+    val densityValue = density.density
+    val minPxPerSec = remember(densityValue) { TimelineGeometry.minPxPerSec(densityValue) }
+    val maxPxPerSec = remember(densityValue) { TimelineGeometry.maxPxPerSec(densityValue) }
+    val minLabelSpacingPx = remember(density) {
+        with(density) { TimelineGeometry.DEFAULT_MIN_LABEL_SPACING_DP.dp.toPx() }
+    }
     val coroutineScope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
 
-    var pxPerSec by remember { mutableFloatStateOf(TimelineGeometry.DEFAULT_PX_PER_SEC) }
+    var pxPerSec by remember(densityValue) {
+        mutableFloatStateOf(TimelineGeometry.defaultPxPerSec(densityValue))
+    }
     var isProgrammaticScroll by remember { mutableStateOf(false) }
     var wasScrollingByUser by remember { mutableStateOf(false) }
     var lastSeekDispatchMs by remember { mutableLongStateOf(0L) }
@@ -222,8 +230,8 @@ fun FilmstripTimeline(
                                 }
                                 val oldScale = latestPxPerSec
                                 val newScale = (oldScale * zoom).coerceIn(
-                                    TimelineGeometry.MIN_PX_PER_SEC,
-                                    TimelineGeometry.MAX_PX_PER_SEC,
+                                    minPxPerSec,
+                                    maxPxPerSec,
                                 )
                                 if (newScale != oldScale) {
                                     val anchorTimeUs = TimelineGeometry.pxToTimeUs(
@@ -285,6 +293,7 @@ fun FilmstripTimeline(
                 TimelineRuler(
                     totalDurationUs = max(effectiveTotalDurationUs, 4_000_000L),
                     pxPerSec = pxPerSec,
+                    minLabelSpacingPx = minLabelSpacingPx,
                     modifier = Modifier
                         .width(maxOf(trackRowWidthDp, halfViewportDp))
                         .height(RULER_HEIGHT),
@@ -448,6 +457,7 @@ fun FilmstripTimeline(
 private fun TimelineRuler(
     totalDurationUs: Long,
     pxPerSec: Float,
+    minLabelSpacingPx: Float,
     modifier: Modifier = Modifier,
 ) {
     val textMeasurer = rememberTextMeasurer()
@@ -460,7 +470,10 @@ private fun TimelineRuler(
     }
 
     Canvas(modifier = modifier) {
-        val majorStepUs = TimelineGeometry.computeRulerStepUs(pxPerSec)
+        val majorStepUs = TimelineGeometry.computeRulerStepUs(
+            pxPerSec = pxPerSec,
+            minLabelSpacingPx = minLabelSpacingPx,
+        )
         val minorStepUs = majorStepUs / 2L
         val maxUs = totalDurationUs + majorStepUs
         val baselineY = size.height
@@ -542,11 +555,16 @@ private fun FilmstripClipItem(
                 }
             }
 
-            // Bottom-left compact duration badge (e.g. "3.2s")
+            // Bottom-left compact duration badge (inset past left trim handle when selected)
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(4.dp)
+                    .padding(
+                        start = if (isSelected) 20.dp else 6.dp,
+                        bottom = 4.dp,
+                        end = 4.dp,
+                        top = 4.dp,
+                    )
                     .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(4.dp))
                     .padding(horizontal = 4.dp, vertical = 1.dp),
             ) {
@@ -694,7 +712,7 @@ private fun FilmstripTile(
 }
 
 private fun signedPxToDeltaUs(deltaPx: Float, pxPerSec: Float): Long {
-    val safePxPerSec = pxPerSec.coerceAtLeast(TimelineGeometry.MIN_PX_PER_SEC)
+    val safePxPerSec = pxPerSec.coerceAtLeast(1f)
     return ((deltaPx / safePxPerSec) * 1_000_000f).toLong()
 }
 

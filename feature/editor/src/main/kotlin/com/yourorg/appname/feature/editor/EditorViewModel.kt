@@ -4,8 +4,10 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.yourorg.appname.core.engine.ExportPreset
 import com.yourorg.appname.core.engine.MediaMetadataReader
 import com.yourorg.appname.core.engine.ProjectRepository
+import com.yourorg.appname.core.model.AdjustmentParams
 import com.yourorg.appname.core.model.AspectRatio
 import com.yourorg.appname.core.model.Project
 import com.yourorg.appname.core.model.TimelineOperations
@@ -189,6 +191,27 @@ class EditorViewModel(
         val trimmed = TimelineOperations.trimClip(current, clipId, newTrimStartUs, newTrimEndUs)
         if (trimmed == current) return
         applyEdit(trimmed, selectedClipId = clipId)
+    }
+
+    fun onUpdateClipAdjustments(
+        clipId: String,
+        adjustments: AdjustmentParams,
+    ) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.updateClipAdjustments(current, clipId, adjustments)
+        if (updated == current) return
+        applyEdit(updated, selectedClipId = clipId)
+    }
+
+    fun onToggleExportPreset() {
+        _uiState.update { state ->
+            val next = if (state.exportPreset == ExportPreset.FHD_1080P) {
+                ExportPreset.HD_720P
+            } else {
+                ExportPreset.FHD_1080P
+            }
+            state.copy(exportPreset = next)
+        }
     }
 
     fun onCycleAspectRatio() {

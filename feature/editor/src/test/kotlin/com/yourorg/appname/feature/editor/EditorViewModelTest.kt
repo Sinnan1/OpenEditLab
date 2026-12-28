@@ -4,6 +4,7 @@ import com.yourorg.appname.core.engine.MediaMetadataReader
 import com.yourorg.appname.core.engine.ProjectRepository
 import com.yourorg.appname.core.engine.ProjectSummary
 import com.yourorg.appname.core.engine.VideoClipMetadata
+import com.yourorg.appname.core.model.AdjustmentParams
 import com.yourorg.appname.core.model.AspectRatio
 import com.yourorg.appname.core.model.Project
 import kotlinx.coroutines.Dispatchers
@@ -224,6 +225,51 @@ class EditorViewModelTest {
         advanceUntilIdle()
         assertEquals(beforeTrim, viewModel.uiState.value.project)
         assertEquals(4_000_000L, viewModel.uiState.value.project?.totalDurationUs)
+    }
+
+    @Test
+    fun updateClipAdjustmentsCommitsSingleUndoPersistsAndIgnoresNoOp() = runTest {
+        val repo = createSeededRepo(emptyProject())
+        val metadataReader = FakeMediaMetadataReader(
+            mapOf("file:///a.mp4" to VideoClipMetadata(3_000_000L, 1080, 1920, 0, true)),
+        )
+        var nextId = 1
+        val viewModel = EditorViewModel(
+            projectId = "proj-1",
+            projectRepository = repo,
+            metadataReader = metadataReader,
+            clockEpochMs = { 7_000L },
+            idGenerator = { "clip-${nextId++}" },
+        )
+        advanceUntilIdle()
+
+        viewModel.onImportVideoUris(listOf("file:///a.mp4"))
+        advanceUntilIdle()
+        val beforeAdjust = viewModel.uiState.value.project!!
+
+        // No-op neutral commit should not push undo
+        viewModel.onUpdateClipAdjustments("clip-1", AdjustmentParams())
+        advanceUntilIdle()
+        assertEquals(beforeAdjust, viewModel.uiState.value.project)
+
+        val newParams = AdjustmentParams(
+            exposure = 0.35f,
+            contrast = 0.2f,
+            saturation = -0.15f,
+            temperature = 0.1f,
+            vignette = 0.5f,
+        )
+        viewModel.onUpdateClipAdjustments("clip-1", newParams)
+        advanceTimeBy(EditorViewModel.AUTO_SAVE_DEBOUNCE_MS + 50L)
+        advanceUntilIdle()
+
+        assertEquals(newParams, viewModel.uiState.value.project?.videoClips?.single()?.adjustments)
+        assertEquals(newParams, repo.loadProject("proj-1")?.videoClips?.single()?.adjustments)
+
+        // Single undo restores neutral adjustments directly
+        viewModel.onUndo()
+        advanceUntilIdle()
+        assertEquals(AdjustmentParams(), viewModel.uiState.value.project?.videoClips?.single()?.adjustments)
     }
 
     private class FakeMediaMetadataReader(

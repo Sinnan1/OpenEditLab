@@ -77,12 +77,15 @@ import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
 import com.yourorg.appname.core.engine.AndroidThumbnailExtractor
 import com.yourorg.appname.core.engine.CompositionCompiler
+import com.yourorg.appname.core.engine.ExportManager
+import com.yourorg.appname.core.engine.ExportPreset
 import com.yourorg.appname.core.engine.MediaMetadataReader
 import com.yourorg.appname.core.engine.MediaUriHelper
 import com.yourorg.appname.core.engine.PreviewController
 import com.yourorg.appname.core.engine.ProjectRepository
 import com.yourorg.appname.core.engine.ThumbnailExtractor
 import com.yourorg.appname.core.model.AspectRatio
+import com.yourorg.appname.core.shaders.LiveAdjustmentHolder
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
@@ -99,6 +102,19 @@ private val EditorTextDisabled = Color(0xFF4A4A55)
 private val EditorDanger = Color(0xFFFF5C5C)
 
 private const val COMING_NEXT_STEP_MESSAGE = "Coming in next step"
+
+private data class CompositionStructureKey(
+    val aspectRatio: AspectRatio,
+    val clipKeys: List<ClipStructureKey>,
+)
+
+private data class ClipStructureKey(
+    val id: String,
+    val sourceUri: String,
+    val trimStartUs: Long,
+    val trimEndUs: Long,
+    val hasAudio: Boolean,
+)
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -121,10 +137,17 @@ fun EditorShellScreen(
     val thumbnailExtractor: ThumbnailExtractor = remember(context) {
         AndroidThumbnailExtractor(context)
     }
+    val exportManager = remember(context) { ExportManager(context) }
+    val liveAdjustmentHolders = remember(projectId) { mutableMapOf<String, LiveAdjustmentHolder>() }
+
     val isPlaying by previewController.isPlaying.collectAsStateWithLifecycle()
     val currentPositionUs by previewController.currentPositionUs.collectAsStateWithLifecycle()
     val playbackError by previewController.playbackError.collectAsStateWithLifecycle()
+    val exportState by exportManager.state.collectAsStateWithLifecycle()
+
     var scrubPositionUs by remember { mutableStateOf<Long?>(null) }
+    var showAdjustDrawer by remember { mutableStateOf(false) }
+    var showExportSheet by remember { mutableStateOf(false) }
     val displayedPositionUs = scrubPositionUs ?: currentPositionUs
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -160,16 +183,96 @@ fun EditorShellScreen(
         )
     }
 
+    fun openAdjustDrawer() {
+        val currentProject = uiState.project ?: return
+        if (currentProject.videoClips.isEmpty()) {
+            viewModel.showSnackbar("Tap + to add clips first")
+            return
+        }
+        if (uiState.selectedClipId == null) {
+            viewModel.onSelectClipAtPosition(displayedPositionUs)
+        }
+        showAdjustDrawer = true
+    }
+
+    fun openExportAndStart() {
+        val currentProject = uiState.project ?: return
+        if (currentProject.videoClips.isEmpty()) {
+            viewModel.showSnackbar("Add at least one clip to export")
+            return
+        }
+        previewController.pause()
+        viewModel.flushSave()
+        showAdjustDrawer = false
+        showExportSheet = true
+        exportManager.startExport(
+            project = currentProject,
+            preset = uiState.exportPreset,
+            compiler = compositionCompiler,
+        )
+    }
+
     val project = uiState.project
     val currentRatio = project?.aspectRatio ?: AspectRatio.PORTRAIT_9_16
     val totalDurationUs = project?.totalDurationUs ?: 0L
     val hasClips = project?.videoClips?.isNotEmpty() == true
+    val selectedClip = remember(project?.videoClips, uiState.selectedClipId) {
+        project?.videoClips?.firstOrNull { it.id == uiState.selectedClipId }
+    }
 
-    // Recompile Media3 Composition whenever clips or canvas ratio change
-    LaunchedEffect(project?.videoClips, project?.aspectRatio) {
+    // Close adjust drawer cleanly if the selected clip disappears (e.g. deleted / undone)
+    LaunchedEffect(selectedClip) {
+        if (selectedClip == null && showAdjustDrawer) {
+            showAdjustDrawer = false
+        }
+    }
+
+    // Sync live GPU adjustment holders whenever project clips change (load, commit, undo, redo)
+    LaunchedEffect(project?.videoClips) {
+        val clips = project?.videoClips ?: return@LaunchedEffect
+        val validIds = clips.mapTo(HashSet()) { it.id }
+        liveAdjustmentHolders.keys.retainAll(validIds)
+        clips.forEach { clip ->
+            val holder = liveAdjustmentHolders.getOrPut(clip.id) {
+                LiveAdjustmentHolder(clip.adjustments)
+            }
+            holder.update(clip.adjustments)
+        }
+    }
+
+    // Recompile Media3 Composition only when structure/trim/ratio changes (NOT on color slider edits)
+    val compositionStructureKey = remember(project?.aspectRatio, project?.videoClips) {
+        project?.let { p ->
+            CompositionStructureKey(
+                aspectRatio = p.aspectRatio,
+                clipKeys = p.videoClips.map { clip ->
+                    ClipStructureKey(
+                        id = clip.id,
+                        sourceUri = clip.sourceUri,
+                        trimStartUs = clip.trimStartUs,
+                        trimEndUs = clip.trimEndUs,
+                        hasAudio = clip.hasAudio,
+                    )
+                },
+            )
+        }
+    }
+
+    LaunchedEffect(compositionStructureKey) {
         val currentProject = project ?: return@LaunchedEffect
+        currentProject.videoClips.forEach { clip ->
+            liveAdjustmentHolders.getOrPut(clip.id) {
+                LiveAdjustmentHolder(clip.adjustments)
+            }.update(clip.adjustments)
+        }
         runCatching {
-            val composition = compositionCompiler.compile(currentProject)
+            val composition = compositionCompiler.compile(
+                project = currentProject,
+                targetShortEdgePx = CompositionCompiler.DEFAULT_PREVIEW_SHORT_EDGE_PX,
+                liveAdjustmentLookup = { clipId ->
+                    liveAdjustmentHolders[clipId]?.provider()
+                },
+            )
             previewController.setComposition(
                 composition = composition,
                 seekPositionUs = currentPositionUs,
@@ -182,10 +285,11 @@ fun EditorShellScreen(
         }
     }
 
-    DisposableEffect(previewController, thumbnailExtractor) {
+    DisposableEffect(previewController, thumbnailExtractor, exportManager) {
         onDispose {
             previewController.release()
             thumbnailExtractor.release()
+            exportManager.release()
         }
     }
 
@@ -229,15 +333,18 @@ fun EditorShellScreen(
             // 1. Top Bar (48dp)
             EditorTopBar(
                 title = project?.name ?: "Untitled Project",
+                exportPreset = uiState.exportPreset,
+                hasClips = hasClips,
                 onClose = {
                     previewController.pause()
                     viewModel.flushSave()
                     onNavigateBack()
                 },
-                onExportClick = { viewModel.showSnackbar(COMING_NEXT_STEP_MESSAGE) },
+                onToggleResolution = viewModel::onToggleExportPreset,
+                onExportClick = ::openExportAndStart,
             )
 
-            // 2. Preview Viewport (weight 1f)
+            // 2. Preview Viewport (weight 1f) — SURFACE_TYPE_SURFACE_VIEW required by CompositionPlayer
             EditorPreviewViewport(
                 aspectRatio = currentRatio,
                 hasClips = hasClips,
@@ -261,43 +368,82 @@ fun EditorShellScreen(
                 onRedo = viewModel::onRedo,
             )
 
-            // 4. CapCut-Style Filmstrip Timeline (180dp)
-            FilmstripTimeline(
-                clips = project?.videoClips.orEmpty(),
-                selectedClipId = uiState.selectedClipId,
-                currentPositionUs = currentPositionUs,
-                totalDurationUs = totalDurationUs,
-                isPlaying = isPlaying,
-                isImporting = uiState.isImporting,
-                thumbnailExtractor = thumbnailExtractor,
-                onPausePlayback = previewController::pause,
-                onSeekToUs = previewController::seekToUs,
-                onScrubPositionChanged = { scrubPositionUs = it },
-                onSelectClip = viewModel::onSelectClip,
-                onTrimClip = viewModel::onTrimClip,
-                onAddClipClick = ::launchVideoPicker,
-                onAddAudioClick = { viewModel.showSnackbar(COMING_NEXT_STEP_MESSAGE) },
-            )
+            // 4 & 5. Either CapCut Adjust Drawer OR Filmstrip Timeline + Tool Dock
+            if (showAdjustDrawer && selectedClip != null) {
+                AdjustDrawer(
+                    currentParams = selectedClip.adjustments,
+                    onLiveChange = { updated ->
+                        liveAdjustmentHolders
+                            .getOrPut(selectedClip.id) { LiveAdjustmentHolder(updated) }
+                            .update(updated)
+                    },
+                    onCommit = { updated ->
+                        viewModel.onUpdateClipAdjustments(selectedClip.id, updated)
+                    },
+                    onDismiss = { showAdjustDrawer = false },
+                )
+            } else {
+                FilmstripTimeline(
+                    clips = project?.videoClips.orEmpty(),
+                    selectedClipId = uiState.selectedClipId,
+                    currentPositionUs = currentPositionUs,
+                    totalDurationUs = totalDurationUs,
+                    isPlaying = isPlaying,
+                    isImporting = uiState.isImporting,
+                    thumbnailExtractor = thumbnailExtractor,
+                    onPausePlayback = previewController::pause,
+                    onSeekToUs = previewController::seekToUs,
+                    onScrubPositionChanged = { scrubPositionUs = it },
+                    onSelectClip = viewModel::onSelectClip,
+                    onTrimClip = viewModel::onTrimClip,
+                    onAddClipClick = ::launchVideoPicker,
+                    onAddAudioClick = { viewModel.showSnackbar(COMING_NEXT_STEP_MESSAGE) },
+                )
 
-            // 5. Context-Aware CapCut Bottom Tool Dock (64dp)
-            EditorToolDock(
-                hasSelectedClip = uiState.selectedClipId != null,
-                aspectRatio = currentRatio,
-                onBackClick = { viewModel.onSelectClip(null) },
-                onEditClick = { viewModel.onSelectClipAtPosition(displayedPositionUs) },
-                onSplitClick = { viewModel.onSplitAtPosition(displayedPositionUs) },
-                onDeleteClick = viewModel::onDeleteSelectedClip,
-                onRatioClick = viewModel::onCycleAspectRatio,
-                onStubClick = { viewModel.showSnackbar(COMING_NEXT_STEP_MESSAGE) },
-            )
+                EditorToolDock(
+                    hasSelectedClip = uiState.selectedClipId != null,
+                    aspectRatio = currentRatio,
+                    onBackClick = { viewModel.onSelectClip(null) },
+                    onEditClick = { viewModel.onSelectClipAtPosition(displayedPositionUs) },
+                    onSplitClick = { viewModel.onSplitAtPosition(displayedPositionUs) },
+                    onDeleteClick = viewModel::onDeleteSelectedClip,
+                    onAdjustClick = ::openAdjustDrawer,
+                    onRatioClick = viewModel::onCycleAspectRatio,
+                    onStubClick = { viewModel.showSnackbar(COMING_NEXT_STEP_MESSAGE) },
+                )
+            }
         }
+    }
+
+    if (showExportSheet) {
+        ExportSheet(
+            exportState = exportState,
+            preset = uiState.exportPreset,
+            totalDurationUs = totalDurationUs,
+            onStartExport = {
+                val currentProject = uiState.project ?: return@ExportSheet
+                exportManager.startExport(
+                    project = currentProject,
+                    preset = uiState.exportPreset,
+                    compiler = compositionCompiler,
+                )
+            },
+            onCancelExport = exportManager::cancel,
+            onDismiss = {
+                exportManager.reset()
+                showExportSheet = false
+            },
+        )
     }
 }
 
 @Composable
 private fun EditorTopBar(
     title: String,
+    exportPreset: ExportPreset,
+    hasClips: Boolean,
     onClose: () -> Unit,
+    onToggleResolution: () -> Unit,
     onExportClick: () -> Unit,
 ) {
     Row(
@@ -328,12 +474,15 @@ private fun EditorTopBar(
         )
 
         Surface(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(onClick = onToggleResolution),
             shape = RoundedCornerShape(6.dp),
             color = EditorSurface,
             border = BorderStroke(1.dp, EditorBorder),
         ) {
             Text(
-                text = "1080P",
+                text = exportPreset.label,
                 color = EditorTextPrimary,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -348,7 +497,7 @@ private fun EditorTopBar(
                 .clip(RoundedCornerShape(8.dp))
                 .clickable(onClick = onExportClick),
             shape = RoundedCornerShape(8.dp),
-            color = EditorAccent.copy(alpha = 0.55f),
+            color = if (hasClips) EditorAccent else EditorAccent.copy(alpha = 0.45f),
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -501,6 +650,7 @@ private fun EditorToolDock(
     onEditClick: () -> Unit,
     onSplitClick: () -> Unit,
     onDeleteClick: () -> Unit,
+    onAdjustClick: () -> Unit,
     onRatioClick: () -> Unit,
     onStubClick: () -> Unit,
 ) {
@@ -534,7 +684,7 @@ private fun EditorToolDock(
             DockToolItem(
                 icon = Icons.Rounded.Tune,
                 label = "Adjust",
-                onClick = onStubClick,
+                onClick = onAdjustClick,
             )
             DockToolItem(
                 icon = Icons.Rounded.AutoAwesome,
@@ -546,7 +696,7 @@ private fun EditorToolDock(
             DockToolItem(icon = Icons.Rounded.MusicNote, label = "Audio", onClick = onStubClick)
             DockToolItem(icon = Icons.Rounded.TextFields, label = "Text", onClick = onStubClick)
             DockToolItem(icon = Icons.Rounded.AutoAwesome, label = "Effects", onClick = onStubClick)
-            DockToolItem(icon = Icons.Rounded.Tune, label = "Adjust", onClick = onStubClick)
+            DockToolItem(icon = Icons.Rounded.Tune, label = "Adjust", onClick = onAdjustClick)
             DockToolItem(
                 icon = Icons.Rounded.AspectRatio,
                 label = "${aspectRatio.widthRatio}:${aspectRatio.heightRatio}",

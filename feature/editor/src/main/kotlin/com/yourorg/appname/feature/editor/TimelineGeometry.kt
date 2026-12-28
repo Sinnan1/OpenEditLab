@@ -28,12 +28,13 @@ data class TrimPreview(
  * Pure timeline coordinate and trim-clamping math (zero Android or Compose dependencies).
  */
 object TimelineGeometry {
-    const val MIN_PX_PER_SEC: Float = 24f
-    const val MAX_PX_PER_SEC: Float = 240f
-    const val DEFAULT_PX_PER_SEC: Float = 64f
+    const val MIN_DP_PER_SEC: Float = 16f
+    const val MAX_DP_PER_SEC: Float = 140f
+    const val DEFAULT_DP_PER_SEC: Float = 48f
+    const val DEFAULT_MIN_LABEL_SPACING_DP: Float = 64f
 
     private const val US_PER_SEC: Float = 1_000_000f
-    private const val MIN_RULER_MAJOR_SPACING_PX: Float = 64f
+    private const val MIN_SAFE_PX_PER_SEC: Float = 1f
 
     private val RULER_STEP_CANDIDATES_US = longArrayOf(
         500_000L,    // 0.5s
@@ -41,22 +42,35 @@ object TimelineGeometry {
         2_000_000L,  // 2s
         5_000_000L,  // 5s
         10_000_000L, // 10s
+        15_000_000L, // 15s
+        30_000_000L, // 30s
     )
 
+    fun minPxPerSec(density: Float): Float = MIN_DP_PER_SEC * density.coerceAtLeast(1f)
+
+    fun maxPxPerSec(density: Float): Float = MAX_DP_PER_SEC * density.coerceAtLeast(1f)
+
+    fun defaultPxPerSec(density: Float): Float = DEFAULT_DP_PER_SEC * density.coerceAtLeast(1f)
+
     fun timeUsToPx(timeUs: Long, pxPerSec: Float): Float =
-        (timeUs.coerceAtLeast(0L) / US_PER_SEC) * pxPerSec.coerceAtLeast(MIN_PX_PER_SEC)
+        (timeUs.coerceAtLeast(0L) / US_PER_SEC) * pxPerSec.coerceAtLeast(MIN_SAFE_PX_PER_SEC)
 
     fun pxToTimeUs(px: Float, pxPerSec: Float): Long {
-        val safePxPerSec = pxPerSec.coerceAtLeast(MIN_PX_PER_SEC)
+        val safePxPerSec = pxPerSec.coerceAtLeast(MIN_SAFE_PX_PER_SEC)
         return ((px.coerceAtLeast(0f) / safePxPerSec) * US_PER_SEC).toLong()
     }
 
     /**
-     * Selects the finest clean ruler interval whose pixel spacing prevents label overlap.
+     * Selects the finest clean ruler interval whose pixel spacing meets [minLabelSpacingPx]
+     * so timestamps never overlap on high-DPI displays.
      */
-    fun computeRulerStepUs(pxPerSec: Float): Long {
+    fun computeRulerStepUs(
+        pxPerSec: Float,
+        minLabelSpacingPx: Float = DEFAULT_MIN_LABEL_SPACING_DP,
+    ): Long {
+        val requiredSpacing = minLabelSpacingPx.coerceAtLeast(1f)
         for (candidateUs in RULER_STEP_CANDIDATES_US) {
-            if (timeUsToPx(candidateUs, pxPerSec) >= MIN_RULER_MAJOR_SPACING_PX) {
+            if (timeUsToPx(candidateUs, pxPerSec) >= requiredSpacing) {
                 return candidateUs
             }
         }
