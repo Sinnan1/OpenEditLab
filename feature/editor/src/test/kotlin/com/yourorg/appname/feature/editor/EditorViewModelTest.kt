@@ -782,6 +782,7 @@ class EditorViewModelTest {
                 language: String,
                 numThreads: Int,
                 musicMode: Boolean,
+                translateToEnglish: Boolean,
                 callback: WhisperCallback,
             ): Array<RawWhisperSegment> = arrayOf(
                 RawWhisperSegment(
@@ -918,6 +919,79 @@ class EditorViewModelTest {
         viewModel.onRedo()
         advanceUntilIdle()
         assertEquals(0.45f, viewModel.uiState.value.project!!.textOverlays.single().curveAmount, 0.001f)
+    }
+
+    @Test
+    fun bilingualLyricsOpsUndoRedoAndCapCutToolbarModes() = runTest {
+        val repo = createSeededRepo(emptyProject())
+        val viewModel = EditorViewModel(
+            projectId = "proj-1",
+            projectRepository = repo,
+            metadataReader = FakeMediaMetadataReader(emptyMap()),
+            clockEpochMs = { 19_000L },
+        )
+        advanceUntilIdle()
+
+        // CapCut context-sensitive bottom toolbar mode transitions
+        assertEquals(BottomToolbarMode.ROOT, viewModel.uiState.value.bottomToolbarMode)
+        viewModel.onSetBottomToolbarMode(BottomToolbarMode.AUDIO_MENU)
+        assertEquals(BottomToolbarMode.AUDIO_MENU, viewModel.uiState.value.bottomToolbarMode)
+        viewModel.onClearSelection()
+        assertEquals(BottomToolbarMode.ROOT, viewModel.uiState.value.bottomToolbarMode)
+
+        viewModel.onSetBottomToolbarMode(BottomToolbarMode.TEXT_MENU)
+        assertEquals(BottomToolbarMode.TEXT_MENU, viewModel.uiState.value.bottomToolbarMode)
+        viewModel.onSetBottomToolbarMode(BottomToolbarMode.ROOT)
+        assertEquals(BottomToolbarMode.ROOT, viewModel.uiState.value.bottomToolbarMode)
+
+        // Bilingual lyric operations + Undo/Redo
+        val cues = listOf(
+            LyricCue(id = "c1", text = "Salam", startUs = 0L, endUs = 1_500_000L),
+            LyricCue(id = "c2", text = "Duniya", startUs = 1_500_000L, endUs = 3_000_000L),
+        )
+        viewModel.onSetLyricCues(cues)
+        advanceUntilIdle()
+
+        viewModel.onUpdateLyricCueTranslation("c1", "Peace")
+        advanceUntilIdle()
+        assertEquals("Peace", viewModel.uiState.value.project!!.lyricCues[0].translatedText)
+
+        viewModel.onApplyLyricTranslations(
+            translationsByCueId = mapOf("c1" to "Hello", "c2" to "World"),
+            switchToMode = com.yourorg.appname.core.model.LyricDisplayMode.BILINGUAL_STACKED,
+        )
+        advanceUntilIdle()
+        assertEquals("Hello", viewModel.uiState.value.project!!.lyricCues[0].translatedText)
+        assertEquals("World", viewModel.uiState.value.project!!.lyricCues[1].translatedText)
+        assertEquals(
+            com.yourorg.appname.core.model.LyricDisplayMode.BILINGUAL_STACKED,
+            viewModel.uiState.value.project!!.lyricStyle.displayMode,
+        )
+
+        viewModel.onSetLyricDisplayMode(com.yourorg.appname.core.model.LyricDisplayMode.TRANSLATED_ONLY)
+        advanceUntilIdle()
+        assertEquals(
+            com.yourorg.appname.core.model.LyricDisplayMode.TRANSLATED_ONLY,
+            viewModel.uiState.value.project!!.lyricStyle.displayMode,
+        )
+
+        // Undo display mode switch -> back to BILINGUAL_STACKED
+        viewModel.onUndo()
+        advanceUntilIdle()
+        assertEquals(
+            com.yourorg.appname.core.model.LyricDisplayMode.BILINGUAL_STACKED,
+            viewModel.uiState.value.project!!.lyricStyle.displayMode,
+        )
+
+        // Undo batch translations -> back to single "Peace" + ORIGINAL_ONLY
+        viewModel.onUndo()
+        advanceUntilIdle()
+        assertEquals("Peace", viewModel.uiState.value.project!!.lyricCues[0].translatedText)
+        assertNull(viewModel.uiState.value.project!!.lyricCues[1].translatedText)
+        assertEquals(
+            com.yourorg.appname.core.model.LyricDisplayMode.ORIGINAL_ONLY,
+            viewModel.uiState.value.project!!.lyricStyle.displayMode,
+        )
     }
 
     private class FakeMediaMetadataReader(

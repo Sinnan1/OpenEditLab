@@ -20,6 +20,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.rounded.FormatAlignRight
@@ -50,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -153,20 +156,13 @@ fun TextEditorDrawer(
         onCommit(next)
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(312.dp)
-            .background(TextDrawerBg)
-            .navigationBarsPadding()
-            .imePadding()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-    ) {
-        // Pinned header row: tabs + Done checkmark
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+    CapCutToolSheet(
+        onDone = {
+            onCommit(draft)
+            onDismiss()
+        },
+        modifier = modifier,
+        headerContent = {
             Row(
                 modifier = Modifier.weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -194,27 +190,12 @@ fun TextEditorDrawer(
                     }
                 }
             }
-
-            IconButton(
-                onClick = {
-                    onCommit(draft)
-                    onDismiss()
-                },
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = "Done",
-                    tint = TextDrawerAccent,
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(4.dp))
-
+        },
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
+                .weight(1f, fill = false),
         ) {
             when (activeTab) {
                 TextEditorTab.TEXT -> {
@@ -229,6 +210,13 @@ fun TextEditorDrawer(
                             onValueChange = { updated -> updateLive(draft.copy(text = updated)) },
                             label = { Text("Text content", fontSize = 12.sp) },
                             maxLines = 3,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    onCommit(draft)
+                                    onDismiss()
+                                },
+                            ),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = TextDrawerAccent,
                                 unfocusedBorderColor = TextDrawerBorder,
@@ -296,14 +284,12 @@ fun TextEditorDrawer(
                             }
                         }
 
-                        // Pinned + Import button first + font cards rendered in their actual Typeface
+                        // Pinned + Import chip + horizontally scrollable font cards rendered in actual Typeface
                         val filteredFonts = remember(availableFonts, activeFontFilter) {
                             availableFonts.filter { activeFontFilter.match(it.category) }
                         }
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -332,6 +318,13 @@ fun TextEditorDrawer(
                                 )
                             }
 
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
                             filteredFonts.forEach { font ->
                                 val selected = draft.fontId == font.id ||
                                     (draft.fontId == "default" && font.id == FontRegistry.FONT_ID_SANS_REGULAR)
@@ -367,6 +360,7 @@ fun TextEditorDrawer(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
+                            }
                             }
                         }
                     }

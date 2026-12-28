@@ -40,6 +40,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.yourorg.appname.core.model.LyricDisplayMode
 import com.yourorg.appname.core.model.LyricStyleConfig
 import com.yourorg.appname.core.model.LyricStylePreset
 import com.yourorg.appname.core.overlays.FontCategory
@@ -94,6 +95,7 @@ private val LyricHighlightSwatches = listOf(
 fun LyricStyleDrawer(
     currentStyle: LyricStyleConfig,
     availableFonts: List<FontSpec>,
+    hasTranslatedCues: Boolean = false,
     fontRegistry: FontRegistry? = null,
     onLiveChange: (LyricStyleConfig) -> Unit,
     onCommit: (LyricStyleConfig) -> Unit,
@@ -111,47 +113,62 @@ fun LyricStyleDrawer(
         if (commitNow) onCommit(next)
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(274.dp)
-            .background(LyricStyleBg)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+    CapCutToolSheet(
+        title = "Lyric Style",
+        onDone = {
+            onCommit(draft)
+            onDismiss()
+        },
+        modifier = modifier,
     ) {
-        // Header row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = "Lyric Style",
-                color = LyricStyleTextPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = 4.dp),
-            )
-            IconButton(
-                onClick = {
-                    onCommit(draft)
-                    onDismiss()
-                },
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = "Done",
-                    tint = LyricStyleAccent,
-                )
-            }
-        }
-
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f)
+                .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (hasTranslatedCues) {
+                // Display mode segmented control: Original | English | Bilingual
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(LyricStyleSurface)
+                        .border(1.dp, LyricStyleBorder, RoundedCornerShape(10.dp))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    listOf(
+                        LyricDisplayMode.ORIGINAL_ONLY to "Original",
+                        LyricDisplayMode.TRANSLATED_ONLY to "English",
+                        LyricDisplayMode.BILINGUAL_STACKED to "Bilingual",
+                    ).forEach { (mode, label) ->
+                        val selected = draft.displayMode == mode
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) LyricStyleAccent.copy(alpha = 0.2f) else Color.Transparent)
+                                .border(
+                                    width = if (selected) 1.dp else 0.dp,
+                                    color = if (selected) LyricStyleAccent else Color.Transparent,
+                                    shape = RoundedCornerShape(8.dp),
+                                )
+                                .clickable { updateStyle(draft.copy(displayMode = mode), commitNow = true) }
+                                .padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) LyricStyleAccent else LyricStyleTextMuted,
+                                fontSize = 11.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+            }
             // Preset cards
             Row(
                 modifier = Modifier
@@ -338,6 +355,40 @@ fun LyricStyleDrawer(
                     fontFamily = FontFamily.Monospace,
                     modifier = Modifier.width(42.dp),
                 )
+            }
+
+            if (hasTranslatedCues && draft.displayMode == LyricDisplayMode.BILINGUAL_STACKED) {
+                // Translation font size scale slider (55%..110%)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Trans Sz",
+                        color = LyricStyleTextMuted,
+                        fontSize = 11.sp,
+                        modifier = Modifier.width(56.dp),
+                    )
+                    Slider(
+                        value = draft.translationFontScale.coerceIn(0.55f, 1.10f),
+                        onValueChange = { updateStyle(draft.copy(translationFontScale = it)) },
+                        onValueChangeFinished = { onCommit(draft) },
+                        valueRange = 0.55f..1.10f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = LyricStyleAccent,
+                            inactiveTrackColor = LyricStyleBorder,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "${(draft.translationFontScale * 100f).roundToInt()}%",
+                        color = LyricStyleTextPrimary,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.width(42.dp),
+                    )
+                }
             }
 
             // Vertical position slider

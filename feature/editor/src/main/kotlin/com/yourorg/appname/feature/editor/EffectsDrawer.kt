@@ -98,20 +98,10 @@ fun EffectsDrawer(
         mutableFloatStateOf(activeNode?.intensity ?: 0f)
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(244.dp)
-            .background(EffectsDrawerBg)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        // Header row: Clear All | Title + count badge | Done
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
+    CapCutToolSheet(
+        onDone = onDismiss,
+        modifier = modifier,
+        headerContent = {
             TextButton(
                 onClick = {
                     activeEffectId = null
@@ -125,7 +115,7 @@ fun EffectsDrawer(
                     fontSize = 13.sp,
                 )
             }
-
+            Spacer(modifier = Modifier.weight(1f))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = activeSpec?.displayName ?: "Effects",
@@ -149,17 +139,9 @@ fun EffectsDrawer(
                     }
                 }
             }
-
-            IconButton(onClick = onDismiss) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = "Done",
-                    tint = EffectsAccent,
-                    modifier = Modifier.size(24.dp),
-                )
-            }
-        }
-
+            Spacer(modifier = Modifier.weight(1f))
+        },
+    ) {
         // Intensity slider (shown when an applied effect is focused)
         if (activeNode != null && activeSpec != null) {
             Row(
@@ -223,6 +205,8 @@ fun EffectsDrawer(
                 )
             }
         }
+
+        Spacer(modifier = Modifier.height(6.dp))
 
         // Horizontal scrollable effect tiles: None + 10 built-in effects
         Row(

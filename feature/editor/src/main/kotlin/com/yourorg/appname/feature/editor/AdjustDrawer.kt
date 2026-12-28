@@ -81,20 +81,10 @@ fun AdjustDrawer(
     val activeValue = draftParams.valueFor(activeField)
     val displayInt = (activeValue * 100f).roundToInt()
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(244.dp)
-            .background(AdjustDrawerBg)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        // Header row: Reset | Title + live integer | Done
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
+    CapCutToolSheet(
+        onDone = onDismiss,
+        modifier = modifier,
+        headerContent = {
             TextButton(
                 onClick = {
                     val neutral = AdjustmentParams()
@@ -117,7 +107,7 @@ fun AdjustDrawer(
                     fontSize = 13.sp,
                 )
             }
-
+            Spacer(modifier = Modifier.weight(1f))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = activeField.label,
@@ -134,16 +124,10 @@ fun AdjustDrawer(
                     fontWeight = FontWeight.SemiBold,
                 )
             }
-
-            IconButton(onClick = onDismiss) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = "Done",
-                    tint = AdjustAccent,
-                    modifier = Modifier.size(24.dp),
-                )
-            }
-        }
+            Spacer(modifier = Modifier.weight(1f))
+        },
+    ) {
+        Spacer(modifier = Modifier.height(8.dp))
 
         // Slider mapped -100..100 (or 0..100 for Vignette)
         Slider(
@@ -167,6 +151,8 @@ fun AdjustDrawer(
                 .fillMaxWidth()
                 .padding(horizontal = 4.dp),
         )
+
+        Spacer(modifier = Modifier.height(10.dp))
 
         // Parameter selector row with non-zero dot indicator
         Row(

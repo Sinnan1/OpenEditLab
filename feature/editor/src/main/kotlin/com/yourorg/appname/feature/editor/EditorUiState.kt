@@ -3,6 +3,7 @@ package com.yourorg.appname.feature.editor
 import com.yourorg.appname.core.engine.ExportPreset
 import com.yourorg.appname.core.lyrics.AudioTranscriptionSource
 import com.yourorg.appname.core.lyrics.InstalledWhisperModel
+import com.yourorg.appname.core.lyrics.LyricGenerationMode
 import com.yourorg.appname.core.lyrics.WhisperModelTier
 import com.yourorg.appname.core.model.LyricCue
 import com.yourorg.appname.core.model.Project
@@ -16,7 +17,15 @@ sealed interface LyricGenerationState {
     data class ExtractingAudio(val progress: Float) : LyricGenerationState
     data object LoadingModel : LyricGenerationState
     data class Transcribing(val progress: Float) : LyricGenerationState
+    data class Translating(val progress: Float) : LyricGenerationState
     data class Error(val message: String) : LyricGenerationState
+}
+
+/** Context-sensitive CapCut bottom toolbar menu level when no item is selected. */
+enum class BottomToolbarMode {
+    ROOT,
+    AUDIO_MENU,
+    TEXT_MENU,
 }
 
 /** Active selection across all tracks in the multi-track timeline. */
@@ -33,11 +42,13 @@ data class EditorUiState(
     val project: Project? = null,
     val isLoading: Boolean = true,
     val selection: TimelineSelection = TimelineSelection.None,
+    val bottomToolbarMode: BottomToolbarMode = BottomToolbarMode.ROOT,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val isImporting: Boolean = false,
     val exportPreset: ExportPreset = ExportPreset.FHD_1080P,
     val lyricGenerationState: LyricGenerationState = LyricGenerationState.Idle,
+    val selectedLyricGenerationMode: LyricGenerationMode = LyricGenerationMode.TRANSCRIBE_ORIGINAL,
     val modelReadyName: String? = null,
     val installedModels: List<InstalledWhisperModel> = emptyList(),
     val recommendedModelTier: WhisperModelTier = WhisperModelTier.SMALL_Q5_1,

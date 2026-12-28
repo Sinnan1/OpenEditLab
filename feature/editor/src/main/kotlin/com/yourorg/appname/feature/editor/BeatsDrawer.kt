@@ -82,19 +82,11 @@ fun BeatsDrawer(
         it in audioClip.trimStartUs..audioClip.trimEndUs
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(BeatsDrawerBg)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        // Header: Clear | Beats | Done
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
+    CapCutToolSheet(
+        onDone = onDismiss,
+        doneTint = BeatsAccent,
+        modifier = modifier,
+        headerContent = {
             TextButton(
                 onClick = onClearAll,
                 enabled = audioClip.beatMarkersUs.isNotEmpty() && !isDetecting,
@@ -109,7 +101,7 @@ fun BeatsDrawer(
                     fontSize = 13.sp,
                 )
             }
-
+            Spacer(modifier = Modifier.weight(1f))
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = "Beats",
@@ -135,15 +127,10 @@ fun BeatsDrawer(
                     )
                 }
             }
-
-            IconButton(onClick = onDismiss) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = "Done",
-                    tint = BeatsAccent,
-                )
-            }
-        }
+            Spacer(modifier = Modifier.weight(1f))
+        },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
 
         // Segmented Beat Density Toggle: Beats 1 (Slow) | Beats 2 (Fast)
         Row(
@@ -258,6 +245,7 @@ fun BeatsDrawer(
                 fontSize = 11.sp,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             )
+        }
         }
     }
 }

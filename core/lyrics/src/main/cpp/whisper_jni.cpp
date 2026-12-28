@@ -213,6 +213,18 @@ Java_com_yourorg_appname_core_lyrics_WhisperNative_initContext(
     return reinterpret_cast<jlong>(ctx);
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_yourorg_appname_core_lyrics_WhisperNative_isMultilingual(
+        JNIEnv * /*env*/,
+        jobject /*thiz*/,
+        jlong context_ptr) {
+    if (context_ptr == 0L) {
+        return JNI_FALSE;
+    }
+    auto * ctx = reinterpret_cast<struct whisper_context *>(context_ptr);
+    return whisper_is_multilingual(ctx) != 0 ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT jobjectArray JNICALL
 Java_com_yourorg_appname_core_lyrics_WhisperNative_transcribe(
         JNIEnv * env,
@@ -222,6 +234,7 @@ Java_com_yourorg_appname_core_lyrics_WhisperNative_transcribe(
         jstring language_str,
         jint num_threads,
         jboolean music_mode,
+        jboolean translate_to_english,
         jobject progress_callback) {
     jclass segment_cls = env->FindClass("com/yourorg/appname/core/lyrics/RawWhisperSegment");
     if (segment_cls == nullptr) {
@@ -272,7 +285,7 @@ Java_com_yourorg_appname_core_lyrics_WhisperNative_transcribe(
     wparams.print_realtime = false;
     wparams.print_special = false;
     wparams.print_timestamps = false;
-    wparams.translate = false;
+    wparams.translate = (translate_to_english == JNI_TRUE);
     wparams.no_context = false;
     wparams.no_timestamps = false;
     wparams.token_timestamps = true;
@@ -311,11 +324,12 @@ Java_com_yourorg_appname_core_lyrics_WhisperNative_transcribe(
     wparams.abort_callback = whisper_abort_trampoline;
     wparams.abort_callback_user_data = nullptr;
 
-    LOGI("Running whisper_full on %d samples (lang=%s, threads=%d, music_mode=%d)",
+    LOGI("Running whisper_full on %d samples (lang=%s, threads=%d, music_mode=%d, translate=%d)",
          static_cast<int>(n_samples),
          wparams.language,
          wparams.n_threads,
-         music_mode == JNI_TRUE ? 1 : 0);
+         music_mode == JNI_TRUE ? 1 : 0,
+         wparams.translate ? 1 : 0);
 
     const int rc = whisper_full(ctx, wparams, samples_ptr, static_cast<int>(n_samples));
     env->ReleaseFloatArrayElements(samples_array, samples_ptr, JNI_ABORT);

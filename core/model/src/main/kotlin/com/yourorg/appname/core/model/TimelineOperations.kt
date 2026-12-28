@@ -746,6 +746,7 @@ object TimelineOperations {
             glow = clampGlow(style.glow),
             strokeWidthPx = style.strokeWidthPx.coerceIn(0f, 24f),
             letterSpacingEm = style.letterSpacingEm.coerceIn(-0.05f, 0.40f),
+            translationFontScale = style.translationFontScale.coerceIn(0.55f, 1.10f),
         )
         if (normalized == project.lyricStyle) return project
         return project.copy(lyricStyle = normalized)
@@ -880,6 +881,51 @@ object TimelineOperations {
     fun clearLyricCues(project: Project): Project {
         if (project.lyricCues.isEmpty()) return project
         return project.copy(lyricCues = emptyList())
+    }
+
+    fun updateLyricCueTranslation(
+        project: Project,
+        cueId: String,
+        translatedText: String?,
+    ): Project {
+        val index = project.lyricCues.indexOfFirst { it.id == cueId }
+        if (index == -1) return project
+        val existing = project.lyricCues[index]
+        val normalized = translatedText?.trim()?.takeIf { it.isNotEmpty() }
+        if (existing.translatedText == normalized) return project
+        val updatedCues = project.lyricCues.toMutableList()
+        updatedCues[index] = existing.copy(translatedText = normalized)
+        return project.copy(lyricCues = updatedCues)
+    }
+
+    fun applyLyricTranslations(
+        project: Project,
+        translationsByCueId: Map<String, String>,
+        switchToMode: LyricDisplayMode? = null,
+    ): Project {
+        val updatedCues = project.lyricCues.map { cue ->
+            if (!translationsByCueId.containsKey(cue.id)) {
+                cue
+            } else {
+                val normalized = translationsByCueId[cue.id]?.trim()?.takeIf { it.isNotEmpty() }
+                cue.copy(translatedText = normalized)
+            }
+        }
+        val nextStyle = if (switchToMode != null && project.lyricStyle.displayMode != switchToMode) {
+            project.lyricStyle.copy(displayMode = switchToMode)
+        } else {
+            project.lyricStyle
+        }
+        if (updatedCues == project.lyricCues && nextStyle == project.lyricStyle) return project
+        return project.copy(lyricCues = updatedCues, lyricStyle = nextStyle)
+    }
+
+    fun setLyricDisplayMode(
+        project: Project,
+        mode: LyricDisplayMode,
+    ): Project {
+        if (project.lyricStyle.displayMode == mode) return project
+        return project.copy(lyricStyle = project.lyricStyle.copy(displayMode = mode))
     }
 
     fun clipStartPositionUs(project: Project, clipId: String): Long? {

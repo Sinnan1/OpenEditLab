@@ -30,6 +30,7 @@ class OfflineLyricsContextCacheTest {
             language: String,
             numThreads: Int,
             musicMode: Boolean,
+            translateToEnglish: Boolean,
             callback: WhisperCallback,
         ): Array<RawWhisperSegment> = emptyArray()
 

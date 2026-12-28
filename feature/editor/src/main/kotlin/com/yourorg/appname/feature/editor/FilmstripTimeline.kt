@@ -29,6 +29,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Image
@@ -52,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -107,9 +110,9 @@ private val RailToggleOff = Color(0xFF6E6E78)
 private val RailToggleBg = Color(0xE614141A)
 
 private val RULER_HEIGHT = 24.dp
-private val VIDEO_TRACK_HEIGHT = 56.dp
-private val LAYER_LANE_HEIGHT = 32.dp
-private val LYRIC_LANE_HEIGHT = 28.dp
+private val VIDEO_TRACK_HEIGHT = 52.dp
+private val LAYER_LANE_HEIGHT = 28.dp
+private val LYRIC_LANE_HEIGHT = 26.dp
 private val TRIM_HANDLE_VISUAL_WIDTH = 16.dp
 private val LAYER_HANDLE_VISUAL_WIDTH = 12.dp
 private val TRIM_HANDLE_TOUCH_WIDTH = 28.dp
@@ -150,9 +153,11 @@ fun FilmstripTimeline(
     isImporting: Boolean,
     isSnapEnabled: Boolean = true,
     isTrackLinkEnabled: Boolean = false,
+    isVideoMuted: Boolean = false,
     thumbnailExtractor: ThumbnailExtractor,
     onToggleSnap: () -> Unit = {},
     onToggleTrackLink: () -> Unit = {},
+    onToggleMuteVideo: () -> Unit = {},
     onPausePlayback: () -> Unit,
     onSeekToUs: (Long) -> Unit,
     onScrubPositionChanged: (Long?) -> Unit,
@@ -1130,6 +1135,53 @@ fun FilmstripTimeline(
                     .fillMaxHeight()
                     .background(guideColor)
                     .zIndex(9f),
+            )
+        }
+
+        // Compact Mute toggle pinned on left rail of the main video track
+        if (clips.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = RULER_HEIGHT + 6.dp + (VIDEO_TRACK_HEIGHT - 28.dp) / 2, start = 6.dp)
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(RailToggleBg)
+                    .border(
+                        width = 1.dp,
+                        color = if (isVideoMuted) Color(0xFFFF5C5C).copy(alpha = 0.75f) else TimelineBorder,
+                        shape = RoundedCornerShape(8.dp),
+                    )
+                    .clickable(onClick = onToggleMuteVideo)
+                    .zIndex(12f),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (isVideoMuted) {
+                        Icons.AutoMirrored.Rounded.VolumeOff
+                    } else {
+                        Icons.AutoMirrored.Rounded.VolumeUp
+                    },
+                    contentDescription = if (isVideoMuted) "Unmute video track" else "Mute video track",
+                    tint = if (isVideoMuted) Color(0xFFFF5C5C) else Color.White,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+
+        // Subtle bottom fade when multi-track lanes overflow vertically
+        if (verticalScrollState.canScrollForward) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(16.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, TimelineBg),
+                        ),
+                    )
+                    .zIndex(11f),
             )
         }
 

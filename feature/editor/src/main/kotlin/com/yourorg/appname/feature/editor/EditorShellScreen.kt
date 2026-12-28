@@ -44,6 +44,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -51,6 +52,8 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FitScreen
 import androidx.compose.material.icons.rounded.FlipToBack
 import androidx.compose.material.icons.rounded.FlipToFront
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MusicNote
@@ -61,6 +64,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Style
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.Icon
@@ -84,6 +88,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -116,6 +121,7 @@ import com.yourorg.appname.core.engine.ProjectRepository
 import com.yourorg.appname.core.engine.ThumbnailExtractor
 import com.yourorg.appname.core.lyrics.CpuTopology
 import com.yourorg.appname.core.lyrics.DeviceTierRecommender
+import com.yourorg.appname.core.lyrics.LyricGenerationMode
 import com.yourorg.appname.core.lyrics.OfflineLyricsGenerator
 import com.yourorg.appname.core.lyrics.beats.AudioBeatAnalyzer
 import com.yourorg.appname.core.model.AspectRatio
@@ -232,7 +238,7 @@ fun EditorShellScreen(
     var showLyricsDrawer by remember { mutableStateOf(false) }
     var showLyricStyleDrawer by remember { mutableStateOf(false) }
     var showTextEditorDrawer by remember { mutableStateOf(false) }
-    var showTextSubDock by remember { mutableStateOf(false) }
+    var isFullscreenPreview by remember { mutableStateOf(false) }
     var showVolumeDrawer by remember { mutableStateOf(false) }
     var showAudioOffsetDrawer by remember { mutableStateOf(false) }
     var showBeatsDrawer by remember { mutableStateOf(false) }
@@ -433,7 +439,7 @@ fun EditorShellScreen(
         }
         val createdId = viewModel.onAddTextOverlay(displayedPositionUs) ?: return
         closeAllDrawers()
-        showTextSubDock = false
+        viewModel.onSetBottomToolbarMode(BottomToolbarMode.ROOT)
         showTextEditorDrawer = createdId.isNotEmpty()
     }
 
@@ -832,10 +838,11 @@ fun EditorShellScreen(
                 onEmptyTap = ::launchVideoPicker,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
+                    .weight(1f)
+                    .clipToBounds(),
             )
 
-            // 3. Transport Bar (44dp)
+            // 3. Mid Transport Row (44dp)
             EditorTransportBar(
                 currentPositionUs = displayedPositionUs,
                 totalDurationUs = totalDurationUs,
@@ -843,13 +850,15 @@ fun EditorShellScreen(
                 hasClips = hasClips,
                 canUndo = uiState.canUndo,
                 canRedo = uiState.canRedo,
+                isFullscreen = isFullscreenPreview,
                 onTogglePlayPause = previewController::togglePlayPause,
                 onUndo = viewModel::onUndo,
                 onRedo = viewModel::onRedo,
+                onToggleFullscreen = { isFullscreenPreview = !isFullscreenPreview },
             )
 
-            // 4 & 5. Active drawer (Adjust / Effects) OR Filmstrip Timeline + Tool Dock
-            when {
+            // 4 & 5. Collapsible in Fullscreen preview; otherwise active CapCutToolSheet OR Timeline + Tool Dock
+            if (!isFullscreenPreview) when {
                 showAdjustDrawer && selectedClip != null -> {
                     AdjustDrawer(
                         currentParams = selectedClip.adjustments,
@@ -910,6 +919,7 @@ fun EditorShellScreen(
                         recommendedModelTier = uiState.recommendedModelTier,
                         downloadingTier = uiState.downloadingTier,
                         selectedLanguageCode = uiState.selectedLanguageCode,
+                        selectedGenerationMode = uiState.selectedLyricGenerationMode,
                         selectedAudioSource = uiState.selectedAudioSource,
                         musicModeEnabled = uiState.musicModeEnabled,
                         hasAudioClips = project?.audioClips?.isNotEmpty() == true,
@@ -918,6 +928,7 @@ fun EditorShellScreen(
                         lyricCues = project?.lyricCues.orEmpty(),
                         streamingCues = uiState.streamingLyricCues,
                         onSelectLanguage = viewModel::onSelectLanguage,
+                        onSelectGenerationMode = viewModel::onSelectLyricGenerationMode,
                         onSelectAudioSource = viewModel::onSelectAudioSource,
                         onToggleMusicMode = viewModel::onToggleMusicMode,
                         onToggleUseDtw = viewModel::onToggleUseDtwTiming,
@@ -932,9 +943,16 @@ fun EditorShellScreen(
                                 isPlaying = isPlaying,
                             )
                         },
+                        onTranslateExisting = {
+                            viewModel.onTranslateExistingLyrics(
+                                currentPlayheadUs = displayedPositionUs,
+                                isPlaying = isPlaying,
+                            )
+                        },
                         onCancel = viewModel::onCancelAutoLyrics,
                         onSeekToCue = { startUs -> previewController.seekToUs(startUs) },
                         onEditCue = viewModel::onUpdateLyricCue,
+                        onEditCueTranslation = viewModel::onUpdateLyricCueTranslation,
                         onDeleteCue = viewModel::onDeleteLyricCue,
                         onClearAll = viewModel::onClearLyrics,
                         onDismiss = { showLyricsDrawer = false },
@@ -978,6 +996,7 @@ fun EditorShellScreen(
                     LyricStyleDrawer(
                         currentStyle = liveLyricStyleOverride ?: project?.lyricStyle ?: LyricStyleConfig(),
                         availableFonts = uiState.availableFonts,
+                        hasTranslatedCues = project?.lyricCues?.any { !it.translatedText.isNullOrBlank() } == true,
                         fontRegistry = resolvedFontRegistry,
                         onLiveChange = { style ->
                             liveLyricStyleOverride = style
@@ -1086,8 +1105,11 @@ fun EditorShellScreen(
                 }
 
                 else -> {
+                    val allVideoClips = project?.videoClips.orEmpty()
+                    val isVideoMuted = allVideoClips.isNotEmpty() && allVideoClips.all { it.volume <= 0.001f }
+
                     FilmstripTimeline(
-                        clips = project?.videoClips.orEmpty(),
+                        clips = allVideoClips,
                         audioClips = project?.audioClips.orEmpty(),
                         imageOverlays = project?.imageOverlays.orEmpty(),
                         textOverlays = project?.textOverlays.orEmpty(),
@@ -1099,9 +1121,16 @@ fun EditorShellScreen(
                         isImporting = uiState.isImporting,
                         isSnapEnabled = uiState.isSnapEnabled,
                         isTrackLinkEnabled = uiState.isTrackLinkEnabled,
+                        isVideoMuted = isVideoMuted,
                         thumbnailExtractor = thumbnailExtractor,
                         onToggleSnap = viewModel::onToggleSnap,
                         onToggleTrackLink = viewModel::onToggleTrackLink,
+                        onToggleMuteVideo = {
+                            val targetVol = if (isVideoMuted) 1f else 0f
+                            allVideoClips.forEach { clip ->
+                                viewModel.onUpdateVideoClipVolume(clip.id, targetVol)
+                            }
+                        },
                         onPausePlayback = previewController::pause,
                         onSeekToUs = previewController::seekToUs,
                         onScrubPositionChanged = { scrubPositionUs = it },
@@ -1134,10 +1163,8 @@ fun EditorShellScreen(
 
                     EditorToolDock(
                         selection = uiState.selection,
-                        showTextSubDock = showTextSubDock,
+                        toolbarMode = uiState.bottomToolbarMode,
                         aspectRatio = currentRatio,
-                        canBringOverlayForward = overlayIndex in 0 until (overlayCount - 1),
-                        canSendOverlayBack = overlayIndex > 0,
                         selectedVideoHasTransform = selectedClip?.transform?.isIdentity == false,
                         selectedVideoFillLabel = run {
                             val clip = selectedClip
@@ -1148,10 +1175,10 @@ fun EditorShellScreen(
                             }
                         },
                         onBackClick = {
-                            if (showTextSubDock && uiState.selection == TimelineSelection.None) {
-                                showTextSubDock = false
-                            } else {
+                            if (uiState.selection != TimelineSelection.None) {
                                 viewModel.onClearSelection()
+                            } else {
+                                viewModel.onSetBottomToolbarMode(BottomToolbarMode.ROOT)
                             }
                         },
                         onEditClick = { viewModel.onSelectClipAtPosition(displayedPositionUs) },
@@ -1215,47 +1242,20 @@ fun EditorShellScreen(
                         onSongPartClick = ::openAudioOffsetDrawer,
                         onBeatsClick = ::openBeatsDrawer,
                         onOpacityClick = ::openOpacityDrawer,
-                        onOverlayForwardClick = {
-                            selectedImageOverlay?.let {
-                                viewModel.onReorderImageOverlay(it.id, bringForward = true)
-                            }
-                        },
-                        onOverlayBackClick = {
-                            selectedImageOverlay?.let {
-                                viewModel.onReorderImageOverlay(it.id, bringForward = false)
-                            }
-                        },
-                        onOverlayResetClick = {
-                            selectedImageOverlay?.let {
-                                viewModel.onUpdateImageOverlayTransform(
-                                    overlayId = it.id,
-                                    xNorm = 0.5f,
-                                    yNorm = 0.5f,
-                                    scale = 0.4f,
-                                    rotationDegrees = 0f,
-                                    opacity = 1f,
-                                )
-                            }
-                        },
-                        onTextResetClick = {
-                            selectedTextOverlay?.let {
-                                viewModel.onUpdateTextOverlay(
-                                    it.copy(
-                                        xNorm = 0.5f,
-                                        yNorm = 0.45f,
-                                        scale = 1f,
-                                        rotationDegrees = 0f,
-                                    ),
-                                )
-                            }
-                        },
-                        onAudioClick = ::launchAudioPicker,
+                        onAudioMenuClick = { viewModel.onSetBottomToolbarMode(BottomToolbarMode.AUDIO_MENU) },
+                        onSoundsDeviceClick = ::launchAudioPicker,
                         onOverlayClick = ::launchImageOverlayPicker,
                         onAdjustClick = ::openAdjustDrawer,
                         onEffectsClick = ::openEffectsDrawer,
-                        onTextClick = { showTextSubDock = true },
+                        onTextMenuClick = { viewModel.onSetBottomToolbarMode(BottomToolbarMode.TEXT_MENU) },
                         onAddTextClick = ::openAddTextAndEdit,
                         onAutoLyricsClick = ::openLyricsDrawer,
+                        onTranslateLyricsClick = {
+                            viewModel.onSelectLyricGenerationMode(
+                                LyricGenerationMode.BILINGUAL_ORIGINAL_AND_ENGLISH,
+                            )
+                            openLyricsDrawer()
+                        },
                         onLyricStyleClick = ::openLyricStyleDrawer,
                         onRatioClick = viewModel::onCycleAspectRatio,
                     )
@@ -1309,8 +1309,8 @@ private fun EditorTopBar(
     ) {
         IconButton(onClick = onClose) {
             Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = "Close editor",
+                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "Save draft and go back",
                 tint = EditorTextPrimary,
             )
         }
@@ -1761,16 +1761,18 @@ private fun EditorTransportBar(
     hasClips: Boolean,
     canUndo: Boolean,
     canRedo: Boolean,
+    isFullscreen: Boolean,
     onTogglePlayPause: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
+    onToggleFullscreen: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .height(44.dp)
             .background(EditorCanvas)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -1795,7 +1797,7 @@ private fun EditorTransportBar(
             horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onUndo, enabled = canUndo) {
+            IconButton(onClick = onUndo, enabled = canUndo, modifier = Modifier.size(36.dp)) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.Undo,
                     contentDescription = "Undo",
@@ -1803,11 +1805,19 @@ private fun EditorTransportBar(
                     modifier = Modifier.size(20.dp),
                 )
             }
-            IconButton(onClick = onRedo, enabled = canRedo) {
+            IconButton(onClick = onRedo, enabled = canRedo, modifier = Modifier.size(36.dp)) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.Redo,
                     contentDescription = "Redo",
                     tint = if (canRedo) EditorTextPrimary else EditorTextDisabled,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            IconButton(onClick = onToggleFullscreen, enabled = hasClips, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                    contentDescription = if (isFullscreen) "Exit fullscreen" else "Fullscreen preview",
+                    tint = if (hasClips) EditorTextPrimary else EditorTextDisabled,
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -1818,10 +1828,8 @@ private fun EditorTransportBar(
 @Composable
 private fun EditorToolDock(
     selection: TimelineSelection,
-    showTextSubDock: Boolean,
+    toolbarMode: BottomToolbarMode,
     aspectRatio: AspectRatio,
-    canBringOverlayForward: Boolean,
-    canSendOverlayBack: Boolean,
     selectedVideoHasTransform: Boolean,
     selectedVideoFillLabel: String,
     onBackClick: () -> Unit,
@@ -1835,17 +1843,15 @@ private fun EditorToolDock(
     onSongPartClick: () -> Unit,
     onBeatsClick: () -> Unit,
     onOpacityClick: () -> Unit,
-    onOverlayForwardClick: () -> Unit,
-    onOverlayBackClick: () -> Unit,
-    onOverlayResetClick: () -> Unit,
-    onTextResetClick: () -> Unit,
-    onAudioClick: () -> Unit,
+    onAudioMenuClick: () -> Unit,
+    onSoundsDeviceClick: () -> Unit,
     onOverlayClick: () -> Unit,
     onAdjustClick: () -> Unit,
     onEffectsClick: () -> Unit,
-    onTextClick: () -> Unit,
+    onTextMenuClick: () -> Unit,
     onAddTextClick: () -> Unit,
     onAutoLyricsClick: () -> Unit,
+    onTranslateLyricsClick: () -> Unit,
     onLyricStyleClick: () -> Unit,
     onRatioClick: () -> Unit,
 ) {
@@ -1862,7 +1868,7 @@ private fun EditorToolDock(
         when (selection) {
             is TimelineSelection.VideoClipSelection -> {
                 DockToolItem(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    icon = Icons.Rounded.ChevronLeft,
                     label = "Back",
                     onClick = onBackClick,
                 )
@@ -1870,17 +1876,6 @@ private fun EditorToolDock(
                     icon = Icons.Rounded.ContentCut,
                     label = "Split",
                     onClick = onSplitClick,
-                )
-                DockToolItem(
-                    icon = Icons.Rounded.FitScreen,
-                    label = selectedVideoFillLabel,
-                    onClick = onVideoFillFitClick,
-                )
-                DockToolItem(
-                    icon = Icons.Rounded.Refresh,
-                    label = "Reset",
-                    tint = if (selectedVideoHasTransform) EditorTextPrimary else EditorTextDisabled,
-                    onClick = { if (selectedVideoHasTransform) onVideoResetTransformClick() },
                 )
                 DockToolItem(
                     icon = Icons.AutoMirrored.Rounded.VolumeUp,
@@ -1898,6 +1893,18 @@ private fun EditorToolDock(
                     onClick = onEffectsClick,
                 )
                 DockToolItem(
+                    icon = Icons.Rounded.FitScreen,
+                    label = selectedVideoFillLabel,
+                    onClick = onVideoFillFitClick,
+                )
+                if (selectedVideoHasTransform) {
+                    DockToolItem(
+                        icon = Icons.Rounded.Refresh,
+                        label = "Reset",
+                        onClick = onVideoResetTransformClick,
+                    )
+                }
+                DockToolItem(
                     icon = Icons.Rounded.DeleteOutline,
                     label = "Delete",
                     tint = EditorDanger,
@@ -1907,14 +1914,14 @@ private fun EditorToolDock(
 
             is TimelineSelection.AudioClipSelection -> {
                 DockToolItem(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    icon = Icons.Rounded.ChevronLeft,
                     label = "Back",
                     onClick = onBackClick,
                 )
                 DockToolItem(
-                    icon = Icons.Rounded.ContentCut,
-                    label = "Song Part",
-                    onClick = onSongPartClick,
+                    icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                    label = "Volume",
+                    onClick = onVolumeClick,
                 )
                 DockToolItem(
                     icon = Icons.Rounded.GraphicEq,
@@ -1922,9 +1929,9 @@ private fun EditorToolDock(
                     onClick = onBeatsClick,
                 )
                 DockToolItem(
-                    icon = Icons.AutoMirrored.Rounded.VolumeUp,
-                    label = "Volume",
-                    onClick = onVolumeClick,
+                    icon = Icons.Rounded.ContentCut,
+                    label = "Song Part",
+                    onClick = onSongPartClick,
                 )
                 DockToolItem(
                     icon = Icons.Rounded.DeleteOutline,
@@ -1936,7 +1943,7 @@ private fun EditorToolDock(
 
             is TimelineSelection.ImageOverlaySelection -> {
                 DockToolItem(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    icon = Icons.Rounded.ChevronLeft,
                     label = "Back",
                     onClick = onBackClick,
                 )
@@ -1944,23 +1951,6 @@ private fun EditorToolDock(
                     icon = Icons.Rounded.Opacity,
                     label = "Opacity",
                     onClick = onOpacityClick,
-                )
-                DockToolItem(
-                    icon = Icons.Rounded.FlipToFront,
-                    label = "Forward",
-                    tint = if (canBringOverlayForward) EditorTextPrimary else EditorTextDisabled,
-                    onClick = { if (canBringOverlayForward) onOverlayForwardClick() },
-                )
-                DockToolItem(
-                    icon = Icons.Rounded.FlipToBack,
-                    label = "Behind",
-                    tint = if (canSendOverlayBack) EditorTextPrimary else EditorTextDisabled,
-                    onClick = { if (canSendOverlayBack) onOverlayBackClick() },
-                )
-                DockToolItem(
-                    icon = Icons.Rounded.Refresh,
-                    label = "Reset",
-                    onClick = onOverlayResetClick,
                 )
                 DockToolItem(
                     icon = Icons.Rounded.DeleteOutline,
@@ -1972,19 +1962,19 @@ private fun EditorToolDock(
 
             is TimelineSelection.TextOverlaySelection -> {
                 DockToolItem(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    icon = Icons.Rounded.ChevronLeft,
                     label = "Back",
                     onClick = onBackClick,
                 )
                 DockToolItem(
-                    icon = Icons.Rounded.Edit,
-                    label = "Edit",
+                    icon = Icons.Rounded.Style,
+                    label = "Style",
                     onClick = onEditTextClick,
                 )
                 DockToolItem(
-                    icon = Icons.Rounded.Refresh,
-                    label = "Reset",
-                    onClick = onTextResetClick,
+                    icon = Icons.Rounded.AutoAwesome,
+                    label = "Animate",
+                    onClick = onEditTextClick,
                 )
                 DockToolItem(
                     icon = Icons.Rounded.DeleteOutline,
@@ -1994,10 +1984,23 @@ private fun EditorToolDock(
                 )
             }
 
-            TimelineSelection.None -> {
-                if (showTextSubDock) {
+            TimelineSelection.None -> when (toolbarMode) {
+                BottomToolbarMode.AUDIO_MENU -> {
                     DockToolItem(
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        icon = Icons.Rounded.ChevronLeft,
+                        label = "Back",
+                        onClick = onBackClick,
+                    )
+                    DockToolItem(
+                        icon = Icons.Rounded.MusicNote,
+                        label = "Sounds",
+                        onClick = onSoundsDeviceClick,
+                    )
+                }
+
+                BottomToolbarMode.TEXT_MENU -> {
+                    DockToolItem(
+                        icon = Icons.Rounded.ChevronLeft,
                         label = "Back",
                         onClick = onBackClick,
                     )
@@ -2012,23 +2015,31 @@ private fun EditorToolDock(
                         onClick = onAutoLyricsClick,
                     )
                     DockToolItem(
+                        icon = Icons.Rounded.Translate,
+                        label = "Translate",
+                        tint = EditorAccent,
+                        onClick = onTranslateLyricsClick,
+                    )
+                    DockToolItem(
                         icon = Icons.Rounded.Style,
                         label = "Lyric Style",
                         onClick = onLyricStyleClick,
                     )
-                } else {
+                }
+
+                BottomToolbarMode.ROOT -> {
                     DockToolItem(icon = Icons.Rounded.ContentCut, label = "Edit", onClick = onEditClick)
-                    DockToolItem(icon = Icons.Rounded.MusicNote, label = "Audio", onClick = onAudioClick)
+                    DockToolItem(icon = Icons.Rounded.MusicNote, label = "Audio", onClick = onAudioMenuClick)
+                    DockToolItem(icon = Icons.Rounded.TextFields, label = "Text", onClick = onTextMenuClick)
                     DockToolItem(icon = Icons.Rounded.Image, label = "Overlay", onClick = onOverlayClick)
-                    DockToolItem(icon = Icons.Rounded.TextFields, label = "Text", onClick = onTextClick)
                     DockToolItem(icon = Icons.Rounded.AutoAwesome, label = "Effects", onClick = onEffectsClick)
-                    DockToolItem(icon = Icons.Rounded.Tune, label = "Adjust", onClick = onAdjustClick)
                     DockToolItem(
                         icon = Icons.Rounded.AspectRatio,
                         label = "${aspectRatio.widthRatio}:${aspectRatio.heightRatio}",
                         tint = EditorAccent,
                         onClick = onRatioClick,
                     )
+                    DockToolItem(icon = Icons.Rounded.Tune, label = "Adjust", onClick = onAdjustClick)
                 }
             }
         }

@@ -67,6 +67,14 @@ enum class LyricStylePreset {
     PILL_BOX,
 }
 
+/** Display mode for original and translated English lyric lines. */
+@Serializable
+enum class LyricDisplayMode {
+    ORIGINAL_ONLY,
+    TRANSLATED_ONLY,
+    BILINGUAL_STACKED,
+}
+
 /** Horizontal text alignment inside a [TextOverlay]. */
 @Serializable
 enum class TextAlignment {
@@ -134,6 +142,9 @@ data class LyricStyleConfig(
     val strokeWidthPx: Float = 4f,
     val strokeColorArgb: Long = 0xFF000000,
     val letterSpacingEm: Float = 0f,
+    val displayMode: LyricDisplayMode = LyricDisplayMode.ORIGINAL_ONLY,
+    val translationFontScale: Float = 0.78f,
+    val translationColorArgb: Long = 0xFFE6E6EC,
 )
 
 /** Text overlay positioned on the normalized canvas coordinate system. */
@@ -200,7 +211,7 @@ data class LyricWord(
     val endUs: Long,
 )
 
-/** Timed lyric or caption cue with optional word-level timings. */
+/** Timed lyric or caption cue with optional word-level timings and English translation. */
 @Serializable
 data class LyricCue(
     val id: String,
@@ -208,6 +219,7 @@ data class LyricCue(
     val startUs: Long,
     val endUs: Long,
     val words: List<LyricWord> = emptyList(),
+    val translatedText: String? = null,
 )
 
 /** Per-clip canvas transform (pinch-to-zoom, pan, rotate) rendered on GPU via GLSL. */

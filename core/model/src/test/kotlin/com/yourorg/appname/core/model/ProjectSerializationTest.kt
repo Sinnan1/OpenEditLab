@@ -148,6 +148,7 @@ class ProjectSerializationTest {
                         LyricWord(text = "One", startUs = 100_000L, endUs = 700_000L),
                         LyricWord(text = "two", startUs = 700_000L, endUs = 1_500_000L),
                     ),
+                    translatedText = "One two in English",
                 ),
             ),
             lyricStyle = LyricStyleConfig(
@@ -174,6 +175,9 @@ class ProjectSerializationTest {
                 strokeWidthPx = 6f,
                 strokeColorArgb = 0xFF220011L,
                 letterSpacingEm = 0.05f,
+                displayMode = LyricDisplayMode.BILINGUAL_STACKED,
+                translationFontScale = 0.72f,
+                translationColorArgb = 0xFFAADDEE,
             ),
         )
 
@@ -307,6 +311,34 @@ class ProjectSerializationTest {
         assertEquals(4f, decoded.lyricStyle.strokeWidthPx)
         assertEquals(0xFF000000L, decoded.lyricStyle.strokeColorArgb)
         assertEquals(0f, decoded.lyricStyle.letterSpacingEm)
+        assertEquals(LyricDisplayMode.ORIGINAL_ONLY, decoded.lyricStyle.displayMode)
+        assertEquals(0.78f, decoded.lyricStyle.translationFontScale, 0.001f)
+        assertEquals(0xFFE6E6ECL, decoded.lyricStyle.translationColorArgb)
+    }
+
+    @Test
+    fun backwardCompatibilityForLegacyLyricCueMissingTranslatedText() {
+        val legacyJson = """
+            {
+              "schemaVersion": 1,
+              "id": "legacy-cue",
+              "name": "Legacy Cue",
+              "createdAtEpochMs": 1000,
+              "updatedAtEpochMs": 2000,
+              "lyricCues": [
+                {
+                  "id": "c1",
+                  "text": "Hola",
+                  "startUs": 0,
+                  "endUs": 1500000
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val decoded = ProjectJson.decodeFromString(Project.serializer(), legacyJson)
+        assertEquals(null, decoded.lyricCues.single().translatedText)
+        assertEquals(LyricDisplayMode.ORIGINAL_ONLY, decoded.lyricStyle.displayMode)
     }
 
     @Test

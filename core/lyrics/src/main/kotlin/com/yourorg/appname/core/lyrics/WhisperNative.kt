@@ -39,12 +39,15 @@ internal object WhisperNative {
         dtwPreset: Int,
     ): Long
 
+    external fun isMultilingual(contextPtr: Long): Boolean
+
     external fun transcribe(
         contextPtr: Long,
         samples: FloatArray,
         language: String,
         numThreads: Int,
         musicMode: Boolean,
+        translateToEnglish: Boolean,
         callback: WhisperCallback,
     ): Array<RawWhisperSegment>
 

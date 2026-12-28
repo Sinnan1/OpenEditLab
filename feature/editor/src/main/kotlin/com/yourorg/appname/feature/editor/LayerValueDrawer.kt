@@ -68,20 +68,10 @@ fun LayerValueDrawer(
     val isDefault = abs(draftValue - defaultValue) < 0.005f
     val displayPercent = (draftValue * 100f).roundToInt()
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(176.dp)
-            .background(DrawerBg)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        // Header row: Reset | Title + % | Done
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
+    CapCutToolSheet(
+        onDone = onDismiss,
+        modifier = modifier,
+        headerContent = {
             TextButton(
                 onClick = {
                     draftValue = defaultValue
@@ -103,7 +93,7 @@ fun LayerValueDrawer(
                     fontSize = 13.sp,
                 )
             }
-
+            Spacer(modifier = Modifier.weight(1f))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = title,
@@ -120,15 +110,10 @@ fun LayerValueDrawer(
                     fontWeight = FontWeight.Bold,
                 )
             }
-
-            IconButton(onClick = onDismiss) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = "Done",
-                    tint = DrawerAccent,
-                )
-            }
-        }
+            Spacer(modifier = Modifier.weight(1f))
+        },
+    ) {
+        Spacer(modifier = Modifier.height(6.dp))
 
         // Slider row with optional Mute toggle
         Row(

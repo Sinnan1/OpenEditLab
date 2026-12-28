@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -63,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yourorg.appname.core.lyrics.AudioTranscriptionSource
 import com.yourorg.appname.core.lyrics.InstalledWhisperModel
+import com.yourorg.appname.core.lyrics.LyricGenerationMode
 import com.yourorg.appname.core.lyrics.WhisperModelTier
 import com.yourorg.appname.core.model.LyricCue
 import kotlinx.coroutines.delay
@@ -96,6 +98,7 @@ fun LyricsDrawer(
     recommendedModelTier: WhisperModelTier,
     downloadingTier: WhisperModelTier?,
     selectedLanguageCode: String,
+    selectedGenerationMode: LyricGenerationMode = LyricGenerationMode.TRANSCRIBE_ORIGINAL,
     selectedAudioSource: AudioTranscriptionSource,
     musicModeEnabled: Boolean,
     hasAudioClips: Boolean,
@@ -104,6 +107,7 @@ fun LyricsDrawer(
     lyricCues: List<LyricCue>,
     streamingCues: List<LyricCue>,
     onSelectLanguage: (String) -> Unit,
+    onSelectGenerationMode: (LyricGenerationMode) -> Unit = {},
     onSelectAudioSource: (AudioTranscriptionSource) -> Unit,
     onToggleMusicMode: () -> Unit,
     onToggleUseDtw: () -> Unit,
@@ -111,9 +115,11 @@ fun LyricsDrawer(
     onDownloadTier: (WhisperModelTier) -> Unit,
     onImportLocalModel: () -> Unit,
     onGenerateLyrics: () -> Unit,
+    onTranslateExisting: () -> Unit = {},
     onCancel: () -> Unit,
     onSeekToCue: (Long) -> Unit,
     onEditCue: (cueId: String, newText: String) -> Unit,
+    onEditCueTranslation: (cueId: String, newTranslation: String?) -> Unit = { _, _ -> },
     onDeleteCue: (cueId: String) -> Unit,
     onClearAll: () -> Unit,
     onDismiss: () -> Unit,
@@ -122,57 +128,39 @@ fun LyricsDrawer(
     var cueToEdit by remember { mutableStateOf<LyricCue?>(null) }
     var showModelMenu by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(292.dp)
-            .background(LyricsDrawerBg)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-    ) {
-        // Header row: Clear | Auto-Lyrics | Done
-        val isBusy = generationState is LyricGenerationState.DownloadingModel ||
-            generationState is LyricGenerationState.ExtractingAudio ||
-            generationState is LyricGenerationState.LoadingModel ||
-            generationState is LyricGenerationState.Transcribing
+    val isBusy = generationState is LyricGenerationState.DownloadingModel ||
+        generationState is LyricGenerationState.ExtractingAudio ||
+        generationState is LyricGenerationState.LoadingModel ||
+        generationState is LyricGenerationState.Transcribing ||
+        generationState is LyricGenerationState.Translating
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
+    CapCutToolSheet(
+        title = "Auto-Lyrics",
+        onDone = onDismiss,
+        modifier = modifier,
+        leadingAction = {
             TextButton(
                 onClick = onClearAll,
                 enabled = lyricCues.isNotEmpty() && !isBusy,
             ) {
                 Text(
                     text = "Clear",
-                    color = if (lyricCues.isNotEmpty()) LyricsTextPrimary else LyricsTextMuted.copy(alpha = 0.4f),
+                    color = if (lyricCues.isNotEmpty() && !isBusy) LyricsTextPrimary else LyricsTextMuted.copy(alpha = 0.4f),
                     fontSize = 13.sp,
                 )
             }
-
-            Text(
-                text = "Auto-Lyrics",
-                color = LyricsTextPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-
-            IconButton(onClick = onDismiss) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = "Done",
-                    tint = LyricsAccent,
-                    modifier = Modifier.size(24.dp),
-                )
-            }
-        }
-
-        // Active progress banner (downloading / extracting / loading / transcribing)
+        },
+    ) {
+        // Active progress banner (downloading / extracting / loading / transcribing / translating)
         if (isBusy) {
             var elapsedSeconds by remember(generationState::class) { mutableIntStateOf(0) }
-            LaunchedEffect(generationState is LyricGenerationState.Transcribing) {
-                if (generationState is LyricGenerationState.Transcribing) {
+            LaunchedEffect(
+                generationState is LyricGenerationState.Transcribing ||
+                    generationState is LyricGenerationState.Translating,
+            ) {
+                if (generationState is LyricGenerationState.Transcribing ||
+                    generationState is LyricGenerationState.Translating
+                ) {
                     while (true) {
                         delay(1_000L)
                         elapsedSeconds++
@@ -204,6 +192,16 @@ fun LyricsDrawer(
                     label to (0.2f + generationState.progress * 0.8f)
                 }
 
+                is LyricGenerationState.Translating -> {
+                    val pct = (20f + generationState.progress * 80f).roundToInt()
+                    val label = if (generationState.progress <= 0.001f && elapsedSeconds > 0) {
+                        "Translating to English... (${elapsedSeconds}s)"
+                    } else {
+                        "Translating to English... $pct%"
+                    }
+                    label to (0.2f + generationState.progress * 0.8f)
+                }
+
                 LyricGenerationState.Idle,
                 is LyricGenerationState.Error,
                 -> "" to 0f
@@ -212,7 +210,7 @@ fun LyricsDrawer(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
+                    .weight(1f, fill = false)
                     .padding(vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -284,7 +282,7 @@ fun LyricsDrawer(
                     }
                 }
             }
-            return@Column
+            return@CapCutToolSheet
         }
 
         if (generationState is LyricGenerationState.Error) {
@@ -586,25 +584,88 @@ fun LyricsDrawer(
                 )
             }
 
-            // Generate CTA
-            Button(
-                onClick = onGenerateLyrics,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = LyricsAccent,
-                    contentColor = LyricsOnAccent,
-                ),
+            // 3-way generation mode pills: Original | To English | Bilingual (Orig + EN)
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(40.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    .padding(bottom = 4.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(LyricsSurface)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Generate Auto Lyrics", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                listOf(
+                    LyricGenerationMode.TRANSCRIBE_ORIGINAL to "Original",
+                    LyricGenerationMode.TRANSLATE_TO_ENGLISH to "To English",
+                    LyricGenerationMode.BILINGUAL_ORIGINAL_AND_ENGLISH to "Bilingual",
+                ).forEach { (mode, label) ->
+                    val selected = mode == selectedGenerationMode
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (selected) LyricsAccent.copy(alpha = 0.22f) else Color.Transparent)
+                            .clickable { onSelectGenerationMode(mode) }
+                            .padding(vertical = 5.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (selected) LyricsAccent else LyricsTextMuted,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+
+            // Generate CTA + quick Translate to EN button when cues already exist
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Button(
+                    onClick = onGenerateLyrics,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = LyricsAccent,
+                        contentColor = LyricsOnAccent,
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    val ctaLabel = when (selectedGenerationMode) {
+                        LyricGenerationMode.TRANSCRIBE_ORIGINAL -> "Generate Lyrics"
+                        LyricGenerationMode.TRANSLATE_TO_ENGLISH -> "Generate EN"
+                        LyricGenerationMode.BILINGUAL_ORIGINAL_AND_ENGLISH -> "Orig + EN"
+                    }
+                    Text(ctaLabel, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+
+                if (lyricCues.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = onTranslateExisting,
+                        border = BorderStroke(1.dp, LyricsAccent.copy(alpha = 0.65f)),
+                        modifier = Modifier.height(38.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Translate,
+                            contentDescription = null,
+                            tint = LyricsAccent,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Translate EN", color = LyricsAccent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(6.dp))
@@ -613,7 +674,7 @@ fun LyricsDrawer(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f),
+                        .height(52.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -626,7 +687,7 @@ fun LyricsDrawer(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f),
+                        .weight(1f, fill = false),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     items(lyricCues, key = { it.id }) { cue ->
@@ -646,14 +707,25 @@ fun LyricsDrawer(
                                 fontFamily = FontFamily.Monospace,
                                 modifier = Modifier.width(42.dp),
                             )
-                            Text(
-                                text = cue.text,
-                                color = LyricsTextPrimary,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = cue.text,
+                                    color = LyricsTextPrimary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val translation = cue.translatedText
+                                if (!translation.isNullOrBlank()) {
+                                    Text(
+                                        text = translation,
+                                        color = LyricsAccent.copy(alpha = 0.85f),
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                             IconButton(
                                 onClick = { cueToEdit = cue },
                                 modifier = Modifier.size(28.dp),
@@ -685,6 +757,7 @@ fun LyricsDrawer(
 
     cueToEdit?.let { cue ->
         var text by remember(cue.id) { mutableStateOf(cue.text) }
+        var translation by remember(cue.id) { mutableStateOf(cue.translatedText.orEmpty()) }
         AlertDialog(
             onDismissRequest = { cueToEdit = null },
             containerColor = LyricsSurface,
@@ -692,23 +765,40 @@ fun LyricsDrawer(
                 Text("Edit Lyric Line", color = LyricsTextPrimary, fontWeight = FontWeight.SemiBold)
             },
             text = {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = LyricsAccent,
-                        unfocusedBorderColor = LyricsBorder,
-                        focusedTextColor = LyricsTextPrimary,
-                        unfocusedTextColor = LyricsTextPrimary,
-                        cursorColor = LyricsAccent,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        label = { Text("Original", fontSize = 11.sp) },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = LyricsAccent,
+                            unfocusedBorderColor = LyricsBorder,
+                            focusedTextColor = LyricsTextPrimary,
+                            unfocusedTextColor = LyricsTextPrimary,
+                            cursorColor = LyricsAccent,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = translation,
+                        onValueChange = { translation = it },
+                        label = { Text("English Translation (optional)", fontSize = 11.sp) },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = LyricsAccent,
+                            unfocusedBorderColor = LyricsBorder,
+                            focusedTextColor = LyricsAccent,
+                            unfocusedTextColor = LyricsTextPrimary,
+                            cursorColor = LyricsAccent,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             },
             confirmButton = {
                 Button(
                     onClick = {
                         onEditCue(cue.id, text)
+                        onEditCueTranslation(cue.id, translation.trim().ifEmpty { null })
                         cueToEdit = null
                     },
                     enabled = text.isNotBlank(),

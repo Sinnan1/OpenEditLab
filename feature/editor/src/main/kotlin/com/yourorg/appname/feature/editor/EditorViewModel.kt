@@ -8,6 +8,7 @@ import com.yourorg.appname.core.engine.ExportPreset
 import com.yourorg.appname.core.engine.MediaMetadataReader
 import com.yourorg.appname.core.engine.ProjectRepository
 import com.yourorg.appname.core.lyrics.AudioTranscriptionSource
+import com.yourorg.appname.core.lyrics.LyricGenerationMode
 import com.yourorg.appname.core.lyrics.LyricsGenerationProgress
 import com.yourorg.appname.core.lyrics.OfflineLyricsGenerator
 import com.yourorg.appname.core.lyrics.WhisperModelTier
@@ -19,6 +20,7 @@ import com.yourorg.appname.core.model.AudioClip
 import com.yourorg.appname.core.model.EffectNode
 import com.yourorg.appname.core.model.ImageOverlay
 import com.yourorg.appname.core.model.LyricCue
+import com.yourorg.appname.core.model.LyricDisplayMode
 import com.yourorg.appname.core.model.LyricStyleConfig
 import com.yourorg.appname.core.model.Project
 import com.yourorg.appname.core.model.TextOverlay
@@ -211,7 +213,12 @@ class EditorViewModel(
         } else {
             TimelineSelection.VideoClipSelection(clipId)
         }
-        _uiState.update { it.copy(selection = next) }
+        _uiState.update {
+            it.copy(
+                selection = next,
+                bottomToolbarMode = if (clipId != null) BottomToolbarMode.ROOT else it.bottomToolbarMode,
+            )
+        }
     }
 
     fun onSelectAudioClip(clipId: String?) {
@@ -220,7 +227,12 @@ class EditorViewModel(
         } else {
             TimelineSelection.AudioClipSelection(clipId)
         }
-        _uiState.update { it.copy(selection = next) }
+        _uiState.update {
+            it.copy(
+                selection = next,
+                bottomToolbarMode = if (clipId != null) BottomToolbarMode.ROOT else it.bottomToolbarMode,
+            )
+        }
     }
 
     fun onSelectImageOverlay(overlayId: String?) {
@@ -229,7 +241,12 @@ class EditorViewModel(
         } else {
             TimelineSelection.ImageOverlaySelection(overlayId)
         }
-        _uiState.update { it.copy(selection = next) }
+        _uiState.update {
+            it.copy(
+                selection = next,
+                bottomToolbarMode = if (overlayId != null) BottomToolbarMode.ROOT else it.bottomToolbarMode,
+            )
+        }
     }
 
     fun onSelectTextOverlay(overlayId: String?) {
@@ -238,11 +255,30 @@ class EditorViewModel(
         } else {
             TimelineSelection.TextOverlaySelection(overlayId)
         }
-        _uiState.update { it.copy(selection = next) }
+        _uiState.update {
+            it.copy(
+                selection = next,
+                bottomToolbarMode = if (overlayId != null) BottomToolbarMode.ROOT else it.bottomToolbarMode,
+            )
+        }
     }
 
     fun onClearSelection() {
-        _uiState.update { it.copy(selection = TimelineSelection.None) }
+        _uiState.update {
+            it.copy(
+                selection = TimelineSelection.None,
+                bottomToolbarMode = BottomToolbarMode.ROOT,
+            )
+        }
+    }
+
+    fun onSetBottomToolbarMode(mode: BottomToolbarMode) {
+        _uiState.update {
+            it.copy(
+                selection = if (mode == BottomToolbarMode.ROOT) it.selection else TimelineSelection.None,
+                bottomToolbarMode = mode,
+            )
+        }
     }
 
     fun onSelectClipAtPosition(positionUs: Long) {
@@ -765,6 +801,10 @@ class EditorViewModel(
         _uiState.update { it.copy(selectedLanguageCode = code) }
     }
 
+    fun onSelectLyricGenerationMode(mode: LyricGenerationMode) {
+        _uiState.update { it.copy(selectedLyricGenerationMode = mode) }
+    }
+
     fun onSelectAudioSource(source: AudioTranscriptionSource) {
         _uiState.update { it.copy(selectedAudioSource = source) }
     }
@@ -898,6 +938,7 @@ class EditorViewModel(
     fun onGenerateAutoLyrics(
         currentPlayheadUs: Long = 0L,
         isPlaying: Boolean = false,
+        mode: LyricGenerationMode = _uiState.value.selectedLyricGenerationMode,
     ) {
         val generator = lyricsGenerator ?: return
         val currentProject = _uiState.value.project ?: return
@@ -925,6 +966,7 @@ class EditorViewModel(
                     languageCode = languageCode,
                     audioSource = audioSource,
                     musicMode = musicMode,
+                    mode = mode,
                     useDtwOverride = useDtw,
                     onProgress = { progress ->
                         val mapped = when (progress) {
@@ -936,6 +978,9 @@ class EditorViewModel(
 
                             is LyricsGenerationProgress.Transcribing ->
                                 LyricGenerationState.Transcribing(progress.progress)
+
+                            is LyricsGenerationProgress.Translating ->
+                                LyricGenerationState.Translating(progress.progress)
                         }
                         _uiState.update { it.copy(lyricGenerationState = mapped) }
                     },
@@ -944,14 +989,21 @@ class EditorViewModel(
                     },
                 )
                 val message = when {
-                    result.cues.isNotEmpty() -> "Generated ${result.cues.size} lyric line(s)"
+                    result.cues.isNotEmpty() -> when (mode) {
+                        LyricGenerationMode.TRANSCRIBE_ORIGINAL ->
+                            "Generated ${result.cues.size} lyric line(s)"
+                        LyricGenerationMode.TRANSLATE_TO_ENGLISH ->
+                            "Translated ${result.cues.size} English line(s)"
+                        LyricGenerationMode.BILINGUAL_ORIGINAL_AND_ENGLISH ->
+                            "Generated ${result.cues.size} bilingual lyric line(s)"
+                    }
                     result.hadRawNonSpeechOutput ->
                         "Only instrumental music detected in this range — try sliding Song Part to where vocals begin."
                     else -> "No speech detected in timeline audio"
                 }
 
                 // Single atomic state update: commit lyricCues, clear streamingLyricCues,
-                // transition to Idle, and schedule one-shot auto-seek if playhead is outside all cues.
+                // transition to Idle, auto-switch display mode, and schedule one-shot auto-seek.
                 val shouldSeekToFirstCue = result.cues.isNotEmpty() &&
                     !isPlaying &&
                     result.cues.none { currentPlayheadUs in it.startUs until it.endUs }
@@ -959,7 +1011,14 @@ class EditorViewModel(
 
                 if (result.cues.isNotEmpty()) {
                     val latest = _uiState.value.project ?: currentProject
-                    val updatedProject = TimelineOperations.setLyricCues(latest, result.cues)
+                    var updatedProject = TimelineOperations.setLyricCues(latest, result.cues)
+                    updatedProject = when (mode) {
+                        LyricGenerationMode.BILINGUAL_ORIGINAL_AND_ENGLISH ->
+                            TimelineOperations.setLyricDisplayMode(updatedProject, LyricDisplayMode.BILINGUAL_STACKED)
+                        LyricGenerationMode.TRANSLATE_TO_ENGLISH ->
+                            TimelineOperations.setLyricDisplayMode(updatedProject, LyricDisplayMode.TRANSLATED_ONLY)
+                        LyricGenerationMode.TRANSCRIBE_ORIGINAL -> updatedProject
+                    }
                     if (updatedProject != latest) {
                         val timestamped = updatedProject.copy(updatedAtEpochMs = clockEpochMs())
                         undoRedoStack.push(timestamped)
@@ -1015,6 +1074,132 @@ class EditorViewModel(
         }
     }
 
+    fun onTranslateExistingLyrics(
+        currentPlayheadUs: Long = 0L,
+        isPlaying: Boolean = false,
+    ) {
+        val generator = lyricsGenerator ?: return
+        val currentProject = _uiState.value.project ?: return
+        val existingCues = currentProject.lyricCues
+        if (existingCues.isEmpty()) {
+            _uiState.update { it.copy(snackbarMessage = "Generate lyrics first to translate") }
+            return
+        }
+
+        val languageCode = _uiState.value.selectedLanguageCode
+        val audioSource = _uiState.value.selectedAudioSource
+        val musicMode = _uiState.value.musicModeEnabled
+        val useDtw = _uiState.value.useDtwTiming
+        lyricsJob?.cancel()
+        lyricsJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    lyricGenerationState = LyricGenerationState.ExtractingAudio(0f),
+                    streamingLyricCues = emptyList(),
+                    pendingSeekUs = null,
+                )
+            }
+            try {
+                val result = generator.translateExistingCues(
+                    project = currentProject,
+                    existingCues = existingCues,
+                    languageCode = languageCode,
+                    audioSource = audioSource,
+                    musicMode = musicMode,
+                    useDtwOverride = useDtw,
+                    onProgress = { progress ->
+                        val mapped = when (progress) {
+                            is LyricsGenerationProgress.ExtractingAudio ->
+                                LyricGenerationState.ExtractingAudio(progress.progress)
+
+                            LyricsGenerationProgress.LoadingModel ->
+                                LyricGenerationState.LoadingModel
+
+                            is LyricsGenerationProgress.Transcribing ->
+                                LyricGenerationState.Transcribing(progress.progress)
+
+                            is LyricsGenerationProgress.Translating ->
+                                LyricGenerationState.Translating(progress.progress)
+                        }
+                        _uiState.update { it.copy(lyricGenerationState = mapped) }
+                    },
+                    onPartialCues = { partial ->
+                        _uiState.update { it.copy(streamingLyricCues = partial) }
+                    },
+                )
+                val translationsMap = result.cues.mapNotNull { cue ->
+                    cue.translatedText?.takeIf { it.isNotBlank() }?.let { cue.id to it }
+                }.toMap()
+                val latest = _uiState.value.project ?: currentProject
+                val updatedProject = TimelineOperations.applyLyricTranslations(
+                    project = latest,
+                    translationsByCueId = translationsMap,
+                    switchToMode = if (translationsMap.isNotEmpty()) {
+                        LyricDisplayMode.BILINGUAL_STACKED
+                    } else {
+                        null
+                    },
+                )
+                val shouldSeekToFirstCue = translationsMap.isNotEmpty() &&
+                    !isPlaying &&
+                    updatedProject.lyricCues.none { currentPlayheadUs in it.startUs until it.endUs }
+                val autoSeekTargetUs = if (shouldSeekToFirstCue) {
+                    updatedProject.lyricCues.firstOrNull()?.startUs
+                } else {
+                    null
+                }
+                val message = if (translationsMap.isNotEmpty()) {
+                    "Translated ${translationsMap.size} line(s) to English"
+                } else if (result.hadRawNonSpeechOutput) {
+                    "Only instrumental music detected in this range — try sliding Song Part to where vocals begin."
+                } else {
+                    "No translatable speech detected"
+                }
+                if (updatedProject != latest) {
+                    val timestamped = updatedProject.copy(updatedAtEpochMs = clockEpochMs())
+                    undoRedoStack.push(timestamped)
+                    _uiState.update {
+                        it.copy(
+                            project = timestamped,
+                            canUndo = undoRedoStack.canUndo,
+                            canRedo = undoRedoStack.canRedo,
+                            lyricGenerationState = LyricGenerationState.Idle,
+                            streamingLyricCues = emptyList(),
+                            pendingSeekUs = autoSeekTargetUs,
+                            snackbarMessage = message,
+                        )
+                    }
+                    scheduleAutoSave()
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            lyricGenerationState = LyricGenerationState.Idle,
+                            streamingLyricCues = emptyList(),
+                            pendingSeekUs = autoSeekTargetUs,
+                            snackbarMessage = message,
+                        )
+                    }
+                }
+            } catch (_: CancellationException) {
+                _uiState.update {
+                    it.copy(
+                        lyricGenerationState = LyricGenerationState.Idle,
+                        streamingLyricCues = emptyList(),
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        lyricGenerationState = LyricGenerationState.Error(
+                            e.localizedMessage ?: "Translation failed",
+                        ),
+                        streamingLyricCues = emptyList(),
+                    )
+                }
+            }
+        }
+    }
+
     fun onConsumePendingSeek() {
         _uiState.update { it.copy(pendingSeekUs = null) }
     }
@@ -1051,6 +1236,30 @@ class EditorViewModel(
             newStartUs = existing.startUs,
             newEndUs = existing.endUs,
         )
+        if (updated == current) return
+        applyEdit(updated, selection = _uiState.value.selection)
+    }
+
+    fun onUpdateLyricCueTranslation(cueId: String, translatedText: String?) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.updateLyricCueTranslation(current, cueId, translatedText)
+        if (updated == current) return
+        applyEdit(updated, selection = _uiState.value.selection)
+    }
+
+    fun onApplyLyricTranslations(
+        translationsByCueId: Map<String, String>,
+        switchToMode: LyricDisplayMode? = null,
+    ) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.applyLyricTranslations(current, translationsByCueId, switchToMode)
+        if (updated == current) return
+        applyEdit(updated, selection = _uiState.value.selection)
+    }
+
+    fun onSetLyricDisplayMode(mode: LyricDisplayMode) {
+        val current = _uiState.value.project ?: return
+        val updated = TimelineOperations.setLyricDisplayMode(current, mode)
         if (updated == current) return
         applyEdit(updated, selection = _uiState.value.selection)
     }

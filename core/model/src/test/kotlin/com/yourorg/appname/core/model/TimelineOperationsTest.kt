@@ -699,4 +699,40 @@ class TimelineOperationsTest {
         assertEquals(24f, updatedLyric.strokeWidthPx)
         assertEquals(0.40f, updatedLyric.letterSpacingEm)
     }
+
+    @Test
+    fun lyricTranslationAndDisplayModeOperationsWorkCleanly() {
+        val cues = listOf(
+            LyricCue(id = "c1", text = "Hola", startUs = 0L, endUs = 1_500_000L),
+            LyricCue(id = "c2", text = "Mundo", startUs = 1_500_000L, endUs = 3_000_000L),
+        )
+        val base = baseProject().copy(lyricCues = cues)
+
+        val single = TimelineOperations.updateLyricCueTranslation(base, "c1", "  Hello  ")
+        assertEquals("Hello", single.lyricCues[0].translatedText)
+        assertNull(single.lyricCues[1].translatedText)
+        assertEquals(single, TimelineOperations.updateLyricCueTranslation(single, "c1", "Hello"))
+
+        val cleared = TimelineOperations.updateLyricCueTranslation(single, "c1", "   ")
+        assertNull(cleared.lyricCues[0].translatedText)
+
+        val batch = TimelineOperations.applyLyricTranslations(
+            project = base,
+            translationsByCueId = mapOf("c1" to "Hello", "c2" to "World"),
+            switchToMode = LyricDisplayMode.BILINGUAL_STACKED,
+        )
+        assertEquals("Hello", batch.lyricCues[0].translatedText)
+        assertEquals("World", batch.lyricCues[1].translatedText)
+        assertEquals(LyricDisplayMode.BILINGUAL_STACKED, batch.lyricStyle.displayMode)
+
+        val switched = TimelineOperations.setLyricDisplayMode(batch, LyricDisplayMode.TRANSLATED_ONLY)
+        assertEquals(LyricDisplayMode.TRANSLATED_ONLY, switched.lyricStyle.displayMode)
+        assertEquals(switched, TimelineOperations.setLyricDisplayMode(switched, LyricDisplayMode.TRANSLATED_ONLY))
+
+        val clampedScale = TimelineOperations.updateLyricStyle(
+            project = base,
+            style = LyricStyleConfig(translationFontScale = 2.5f),
+        ).lyricStyle
+        assertEquals(1.10f, clampedScale.translationFontScale, 0.001f)
+    }
 }

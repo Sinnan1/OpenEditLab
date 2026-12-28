@@ -68,17 +68,13 @@ fun AudioStartOffsetDrawer(
 
     val previewEndUs = (draftStartUs + effectivePlayableUs).coerceAtMost(sourceDurationUs)
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(OffsetDrawerBg)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
+    CapCutToolSheet(
+        onDone = {
+            onCommit(draftStartUs)
+            onDismiss()
+        },
+        modifier = modifier,
+        headerContent = {
             TextButton(
                 onClick = {
                     draftStartUs = 0L
@@ -96,7 +92,7 @@ fun AudioStartOffsetDrawer(
                     fontSize = 13.sp,
                 )
             }
-
+            Spacer(modifier = Modifier.weight(1f))
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = "Song Part",
@@ -111,22 +107,10 @@ fun AudioStartOffsetDrawer(
                     maxLines = 1,
                 )
             }
-
-            IconButton(
-                onClick = {
-                    onCommit(draftStartUs)
-                    onDismiss()
-                },
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = "Done",
-                    tint = OffsetDrawerAccent,
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.weight(1f))
+        },
+    ) {
+        Spacer(modifier = Modifier.height(6.dp))
 
         Text(
             text = "Playing ${formatOffsetTime(draftStartUs)} \u2192 ${formatOffsetTime(previewEndUs)} of ${formatOffsetTime(sourceDurationUs)}",

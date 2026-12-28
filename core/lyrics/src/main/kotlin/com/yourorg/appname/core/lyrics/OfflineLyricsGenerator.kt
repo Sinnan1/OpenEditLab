@@ -14,11 +14,19 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.coroutines.coroutineContext
 
+/** Generation mode for offline Whisper captioning & 99-language → English translation. */
+enum class LyricGenerationMode(val shortLabel: String) {
+    TRANSCRIBE_ORIGINAL("Original"),
+    TRANSLATE_TO_ENGLISH("To English"),
+    BILINGUAL_ORIGINAL_AND_ENGLISH("Bilingual"),
+}
+
 /** Progress callback emitted during offline auto-lyrics generation. */
 sealed interface LyricsGenerationProgress {
     data class ExtractingAudio(val progress: Float) : LyricsGenerationProgress
     data object LoadingModel : LyricsGenerationProgress
     data class Transcribing(val progress: Float) : LyricsGenerationProgress
+    data class Translating(val progress: Float) : LyricsGenerationProgress
 }
 
 /** Final output of offline Auto-Lyrics generation with non-speech metadata. */
@@ -41,12 +49,14 @@ data class WhisperContextKey(
 interface WhisperNativeBridge {
     val loadedVariant: String
     fun initContext(modelPath: String, useFlashAttn: Boolean, dtwPreset: Int): Long
+    fun isMultilingual(contextPtr: Long): Boolean = true
     fun transcribe(
         contextPtr: Long,
         samples: FloatArray,
         language: String,
         numThreads: Int,
         musicMode: Boolean,
+        translateToEnglish: Boolean = false,
         callback: WhisperCallback,
     ): Array<RawWhisperSegment>
     fun cancel()
@@ -61,12 +71,16 @@ internal object RealWhisperNativeBridge : WhisperNativeBridge {
     override fun initContext(modelPath: String, useFlashAttn: Boolean, dtwPreset: Int): Long =
         WhisperNative.initContext(modelPath, useFlashAttn, dtwPreset)
 
+    override fun isMultilingual(contextPtr: Long): Boolean =
+        WhisperNative.isMultilingual(contextPtr)
+
     override fun transcribe(
         contextPtr: Long,
         samples: FloatArray,
         language: String,
         numThreads: Int,
         musicMode: Boolean,
+        translateToEnglish: Boolean,
         callback: WhisperCallback,
     ): Array<RawWhisperSegment> = WhisperNative.transcribe(
         contextPtr = contextPtr,
@@ -74,6 +88,7 @@ internal object RealWhisperNativeBridge : WhisperNativeBridge {
         language = language,
         numThreads = numThreads,
         musicMode = musicMode,
+        translateToEnglish = translateToEnglish,
         callback = callback,
     )
 
@@ -84,12 +99,12 @@ internal object RealWhisperNativeBridge : WhisperNativeBridge {
 
 /**
  * Orchestrates offline timeline audio extraction (0..20%), cached native model load (20%),
- * optional RMS silence splitting (disabled in `musicMode`), `whisper.cpp` inference (20..100%),
- * timestamp remapping, and live segment streaming.
+ * optional RMS silence splitting (disabled in `musicMode`), single- or dual-pass `whisper.cpp`
+ * transcription/translation (20..100%), timestamp alignment, and live segment streaming.
  *
  * The native `whisper_context` pointer is cached behind [contextMutex] keyed by
- * [WhisperContextKey] so repeated runs (e.g. tweaking Song Part or language) skip the
- * 60–190 MB disk reload while [releaseCachedModel] frees native RAM safely.
+ * [WhisperContextKey] so repeated runs (and dual-pass bilingual runs) skip reloading
+ * the 60–190 MB model from disk while [releaseCachedModel] frees native RAM safely.
  */
 class OfflineLyricsGenerator(
     private val context: Context,
@@ -112,6 +127,7 @@ class OfflineLyricsGenerator(
         languageCode: String = "auto",
         audioSource: AudioTranscriptionSource = AudioTranscriptionSource.TIMELINE_MIX,
         musicMode: Boolean = false,
+        mode: LyricGenerationMode = LyricGenerationMode.TRANSCRIBE_ORIGINAL,
         useDtwOverride: Boolean? = null,
         numThreadsOverride: Int? = null,
         modelFileOverride: File? = null,
@@ -122,6 +138,7 @@ class OfflineLyricsGenerator(
         languageCode = languageCode,
         audioSource = audioSource,
         musicMode = musicMode,
+        mode = mode,
         useDtwOverride = useDtwOverride,
         numThreadsOverride = numThreadsOverride,
         modelFileOverride = modelFileOverride,
@@ -134,44 +151,20 @@ class OfflineLyricsGenerator(
         languageCode: String = "auto",
         audioSource: AudioTranscriptionSource = AudioTranscriptionSource.TIMELINE_MIX,
         musicMode: Boolean = false,
+        mode: LyricGenerationMode = LyricGenerationMode.TRANSCRIBE_ORIGINAL,
         useDtwOverride: Boolean? = null,
         numThreadsOverride: Int? = null,
         modelFileOverride: File? = null,
         onProgress: (LyricsGenerationProgress) -> Unit = {},
         onPartialCues: (List<LyricCue>) -> Unit = {},
     ): LyricsGenerationResult = withContext(inferenceDispatcher) {
-        if (project.videoClips.isEmpty()) {
-            error("Add at least one video clip before generating lyrics")
-        }
-
-        val modelFile = modelFileOverride ?: activeModelProvider?.invoke() ?: modelManager.getActiveModelFile()
-            ?: error("Whisper model is not installed yet")
-
-        // Stage 1: Extract & mix edited timeline audio directly to 16kHz mono float PCM
-        onProgress(LyricsGenerationProgress.ExtractingAudio(0f))
-        val extracted = audioExtractor.extractTimelineAudioResult(
+        val (modelFile, extracted, chunks) = prepareAudioAndChunks(
             project = project,
-            source = audioSource,
-        ) { audioFraction ->
-            onProgress(LyricsGenerationProgress.ExtractingAudio(audioFraction.coerceIn(0f, 1f)))
-        }
-        val samples = extracted.samples
-        if (samples.isEmpty()) {
-            error("Timeline audio is silent")
-        }
-        if (extracted.peakAmplitude < AudioMixBuffer.MIN_AUDIBLE_PEAK_AMPLITUDE) {
-            Log.d(TAG, "Failing fast on silent timeline audio (peak=${extracted.peakAmplitude})")
-            error("Timeline audio is silent")
-        }
-
-        coroutineContext.ensureActive()
-
-        // Stage 2: Split silence gaps unless musicMode is enabled (continuous music energy)
-        val chunks = if (preferences.skipSilenceGaps && !musicMode) {
-            SilenceSplitter.splitSpeechChunks(samples)
-        } else {
-            listOf(SpeechChunk(0, samples.size))
-        }
+            audioSource = audioSource,
+            musicMode = musicMode,
+            modelFileOverride = modelFileOverride,
+            onProgress = onProgress,
+        )
         if (chunks.isEmpty()) {
             return@withContext LyricsGenerationResult(
                 cues = emptyList(),
@@ -182,95 +175,208 @@ class OfflineLyricsGenerator(
             )
         }
 
-        val useDtw = useDtwOverride ?: preferences.useAccurateDtw
-        val dtwPreset = if (useDtw) {
-            WhisperModelTier.dtwPresetForFileName(modelFile.name)
-        } else {
-            WhisperModelTier.DTW_PRESET_NONE
-        }
-        val useFlashAttn = (dtwPreset == WhisperModelTier.DTW_PRESET_NONE)
-        val fastCores = CpuTopology.recommendedThreadCount()
-        val numThreads = numThreadsOverride ?: preferences.threadMode.resolveThreads(fastCores)
-        val requestedKey = WhisperContextKey(
-            modelPath = modelFile.absolutePath,
-            useFlashAttn = useFlashAttn,
-            dtwPreset = dtwPreset,
-        )
+        val (requestedKey, numThreads) = buildContextKeyAndThreads(modelFile, useDtwOverride, numThreadsOverride)
 
-        // Stage 3 & 4 under contextMutex so cached native pointer is never freed mid-inference
         contextMutex.withLock {
             coroutineContext.ensureActive()
             onProgress(LyricsGenerationProgress.LoadingModel)
             nativeBridge.resetCancel()
             val contextPtr = getOrLoadContextLocked(requestedKey, modelFile.name)
 
-            onProgress(LyricsGenerationProgress.Transcribing(0f))
-            val totalChunkSamples = chunks.sumOf { it.sampleCount.toLong() }.coerceAtLeast(1L)
-            var completedSamples = 0L
-            val accumulatedCues = mutableListOf<LyricCue>()
-            var sawRawSegment = false
+            if (mode != LyricGenerationMode.TRANSCRIBE_ORIGINAL && !nativeBridge.isMultilingual(contextPtr)) {
+                error(ENGLISH_ONLY_MODEL_ERROR)
+            }
 
             try {
-                for (chunk in chunks) {
-                    coroutineContext.ensureActive()
-                    val chunkSamples = if (chunk.startSample == 0 && chunk.endSample == samples.size) {
-                        samples
-                    } else {
-                        samples.copyOfRange(chunk.startSample, chunk.endSample)
+                when (mode) {
+                    LyricGenerationMode.TRANSCRIBE_ORIGINAL -> {
+                        onProgress(LyricsGenerationProgress.Transcribing(0f))
+                        val pass = runPassLocked(
+                            contextPtr = contextPtr,
+                            samples = extracted.samples,
+                            chunks = chunks,
+                            languageCode = languageCode,
+                            numThreads = numThreads,
+                            musicMode = musicMode,
+                            translateToEnglish = false,
+                            onPassProgress = { p -> onProgress(LyricsGenerationProgress.Transcribing(p)) },
+                            onPartialCues = onPartialCues,
+                        )
+                        LyricsGenerationResult(
+                            cues = pass.cues,
+                            hadRawNonSpeechOutput = pass.sawRawSegment && pass.cues.isEmpty(),
+                            peakAmplitude = extracted.peakAmplitude,
+                            videoTrackSamples = extracted.videoTrackSamples,
+                            audioTrackSamples = extracted.audioTrackSamples,
+                        )
                     }
-                    val chunkOffsetUs = (chunk.startSample.toLong() * 1_000_000L) /
-                        AudioResampler.TARGET_SAMPLE_RATE.toLong()
-                    val chunkWeight = chunk.sampleCount.toLong()
-                    val streamedChunkSegments = mutableListOf<RawWhisperSegment>()
 
-                    val rawSegments = nativeBridge.transcribe(
-                        contextPtr = contextPtr,
-                        samples = chunkSamples,
-                        language = languageCode,
-                        numThreads = numThreads,
-                        musicMode = musicMode,
-                        callback = object : WhisperCallback {
-                            override fun onProgress(progressPercent: Int) {
-                                val chunkFrac = progressPercent.coerceIn(0, 100) / 100.0
-                                val overall = ((completedSamples + chunkWeight * chunkFrac) / totalChunkSamples)
-                                    .toFloat()
-                                    .coerceIn(0f, 1f)
-                                onProgress(LyricsGenerationProgress.Transcribing(overall))
-                            }
+                    LyricGenerationMode.TRANSLATE_TO_ENGLISH -> {
+                        onProgress(LyricsGenerationProgress.Translating(0f))
+                        val pass = runPassLocked(
+                            contextPtr = contextPtr,
+                            samples = extracted.samples,
+                            chunks = chunks,
+                            languageCode = languageCode,
+                            numThreads = numThreads,
+                            musicMode = musicMode,
+                            translateToEnglish = true,
+                            onPassProgress = { p -> onProgress(LyricsGenerationProgress.Translating(p)) },
+                            onPartialCues = onPartialCues,
+                        )
+                        val englishCues = pass.cues.map { it.copy(translatedText = it.text) }
+                        LyricsGenerationResult(
+                            cues = englishCues,
+                            hadRawNonSpeechOutput = pass.sawRawSegment && englishCues.isEmpty(),
+                            peakAmplitude = extracted.peakAmplitude,
+                            videoTrackSamples = extracted.videoTrackSamples,
+                            audioTrackSamples = extracted.audioTrackSamples,
+                        )
+                    }
 
-                            override fun onSegment(segment: RawWhisperSegment) {
-                                sawRawSegment = true
-                                streamedChunkSegments += segment
-                                val chunkCues = SilenceSplitter.shiftCuesByOffset(
-                                    cues = WhisperWordGrouper.groupSegments(streamedChunkSegments.toList()),
-                                    offsetUs = chunkOffsetUs,
+                    LyricGenerationMode.BILINGUAL_ORIGINAL_AND_ENGLISH -> {
+                        // Pass 1: Original language transcription (0..50% of inference progress)
+                        onProgress(LyricsGenerationProgress.Transcribing(0f))
+                        val origPass = runPassLocked(
+                            contextPtr = contextPtr,
+                            samples = extracted.samples,
+                            chunks = chunks,
+                            languageCode = languageCode,
+                            numThreads = numThreads,
+                            musicMode = musicMode,
+                            translateToEnglish = false,
+                            onPassProgress = { p ->
+                                onProgress(LyricsGenerationProgress.Transcribing((p * 0.48f).coerceIn(0f, 1f)))
+                            },
+                            onPartialCues = onPartialCues,
+                        )
+                        coroutineContext.ensureActive()
+
+                        if (origPass.cues.isEmpty()) {
+                            return@withLock LyricsGenerationResult(
+                                cues = emptyList(),
+                                hadRawNonSpeechOutput = origPass.sawRawSegment,
+                                peakAmplitude = extracted.peakAmplitude,
+                                videoTrackSamples = extracted.videoTrackSamples,
+                                audioTrackSamples = extracted.audioTrackSamples,
+                            )
+                        }
+
+                        // Pass 2: English translation on the exact same PCM & cached context (50..100%)
+                        onProgress(LyricsGenerationProgress.Translating(0.48f))
+                        val transPass = runPassLocked(
+                            contextPtr = contextPtr,
+                            samples = extracted.samples,
+                            chunks = chunks,
+                            languageCode = languageCode,
+                            numThreads = numThreads,
+                            musicMode = musicMode,
+                            translateToEnglish = true,
+                            onPassProgress = { p ->
+                                onProgress(LyricsGenerationProgress.Translating((0.48f + p * 0.52f).coerceIn(0f, 1f)))
+                            },
+                            onPartialCues = { partialEnglish ->
+                                val liveMerged = LyricTranslationAligner.alignTranslationsToOriginalCues(
+                                    originalCues = origPass.cues,
+                                    translatedCues = partialEnglish,
                                 )
-                                val preview = reindexCues(accumulatedCues + chunkCues)
-                                onPartialCues(preview)
-                            }
-                        },
-                    )
-                    coroutineContext.ensureActive()
-
-                    if (rawSegments.isNotEmpty()) {
-                        sawRawSegment = true
+                                onPartialCues(liveMerged)
+                            },
+                        )
+                        val merged = LyricTranslationAligner.alignTranslationsToOriginalCues(
+                            originalCues = origPass.cues,
+                            translatedCues = transPass.cues,
+                        )
+                        LyricsGenerationResult(
+                            cues = merged,
+                            hadRawNonSpeechOutput = false,
+                            peakAmplitude = extracted.peakAmplitude,
+                            videoTrackSamples = extracted.videoTrackSamples,
+                            audioTrackSamples = extracted.audioTrackSamples,
+                        )
                     }
-                    val finalizedChunkCues = SilenceSplitter.shiftCuesByOffset(
-                        cues = WhisperWordGrouper.groupSegments(rawSegments.toList()),
-                        offsetUs = chunkOffsetUs,
-                    )
-                    accumulatedCues += finalizedChunkCues
-                    completedSamples += chunkWeight
-                    onProgress(
-                        LyricsGenerationProgress.Transcribing(
-                            (completedSamples.toFloat() / totalChunkSamples.toFloat()).coerceIn(0f, 1f),
-                        ),
-                    )
                 }
-                val finalCues = reindexCues(accumulatedCues)
+            } catch (ce: CancellationException) {
+                nativeBridge.cancel()
+                throw ce
+            }
+        }
+    }
+
+    /**
+     * Runs only the `translate = true` English pass on the timeline audio and aligns the resulting
+     * English lines onto [existingCues], preserving the user's edited original text and word timings.
+     */
+    suspend fun translateExistingCues(
+        project: Project,
+        existingCues: List<LyricCue>,
+        languageCode: String = "auto",
+        audioSource: AudioTranscriptionSource = AudioTranscriptionSource.TIMELINE_MIX,
+        musicMode: Boolean = false,
+        useDtwOverride: Boolean? = null,
+        numThreadsOverride: Int? = null,
+        modelFileOverride: File? = null,
+        onProgress: (LyricsGenerationProgress) -> Unit = {},
+        onPartialCues: (List<LyricCue>) -> Unit = {},
+    ): LyricsGenerationResult = withContext(inferenceDispatcher) {
+        if (existingCues.isEmpty()) {
+            error("Generate or add lyrics first before translating")
+        }
+        val (modelFile, extracted, chunks) = prepareAudioAndChunks(
+            project = project,
+            audioSource = audioSource,
+            musicMode = musicMode,
+            modelFileOverride = modelFileOverride,
+            onProgress = onProgress,
+        )
+        if (chunks.isEmpty()) {
+            return@withContext LyricsGenerationResult(
+                cues = existingCues,
+                hadRawNonSpeechOutput = false,
+                peakAmplitude = extracted.peakAmplitude,
+                videoTrackSamples = extracted.videoTrackSamples,
+                audioTrackSamples = extracted.audioTrackSamples,
+            )
+        }
+
+        val (requestedKey, numThreads) = buildContextKeyAndThreads(modelFile, useDtwOverride, numThreadsOverride)
+
+        contextMutex.withLock {
+            coroutineContext.ensureActive()
+            onProgress(LyricsGenerationProgress.LoadingModel)
+            nativeBridge.resetCancel()
+            val contextPtr = getOrLoadContextLocked(requestedKey, modelFile.name)
+
+            if (!nativeBridge.isMultilingual(contextPtr)) {
+                error(ENGLISH_ONLY_MODEL_ERROR)
+            }
+
+            try {
+                onProgress(LyricsGenerationProgress.Translating(0f))
+                val pass = runPassLocked(
+                    contextPtr = contextPtr,
+                    samples = extracted.samples,
+                    chunks = chunks,
+                    languageCode = languageCode,
+                    numThreads = numThreads,
+                    musicMode = musicMode,
+                    translateToEnglish = true,
+                    onPassProgress = { p -> onProgress(LyricsGenerationProgress.Translating(p)) },
+                    onPartialCues = { partialEnglish ->
+                        val previewMerged = LyricTranslationAligner.alignTranslationsToOriginalCues(
+                            originalCues = existingCues,
+                            translatedCues = partialEnglish,
+                        )
+                        onPartialCues(previewMerged)
+                    },
+                )
+                val merged = LyricTranslationAligner.alignTranslationsToOriginalCues(
+                    originalCues = existingCues,
+                    translatedCues = pass.cues,
+                )
                 LyricsGenerationResult(
-                    cues = finalCues,
-                    hadRawNonSpeechOutput = sawRawSegment && finalCues.isEmpty(),
+                    cues = merged,
+                    hadRawNonSpeechOutput = pass.sawRawSegment && pass.cues.isEmpty(),
                     peakAmplitude = extracted.peakAmplitude,
                     videoTrackSamples = extracted.videoTrackSamples,
                     audioTrackSamples = extracted.audioTrackSamples,
@@ -303,6 +409,144 @@ class OfflineLyricsGenerator(
         }
 
     internal fun hasCachedContextForTest(): Boolean = cachedContextPtr != 0L
+
+    private data class PreparedAudio(
+        val modelFile: File,
+        val extracted: ExtractedAudioResult,
+        val chunks: List<SpeechChunk>,
+    )
+
+    private data class PassOutput(
+        val cues: List<LyricCue>,
+        val sawRawSegment: Boolean,
+    )
+
+    private suspend fun prepareAudioAndChunks(
+        project: Project,
+        audioSource: AudioTranscriptionSource,
+        musicMode: Boolean,
+        modelFileOverride: File?,
+        onProgress: (LyricsGenerationProgress) -> Unit,
+    ): PreparedAudio {
+        if (project.videoClips.isEmpty()) {
+            error("Add at least one video clip before generating lyrics")
+        }
+        val modelFile = modelFileOverride ?: activeModelProvider?.invoke() ?: modelManager.getActiveModelFile()
+            ?: error("Whisper model is not installed yet")
+
+        onProgress(LyricsGenerationProgress.ExtractingAudio(0f))
+        val extracted = audioExtractor.extractTimelineAudioResult(
+            project = project,
+            source = audioSource,
+        ) { audioFraction ->
+            onProgress(LyricsGenerationProgress.ExtractingAudio(audioFraction.coerceIn(0f, 1f)))
+        }
+        val samples = extracted.samples
+        if (samples.isEmpty() || extracted.peakAmplitude < AudioMixBuffer.MIN_AUDIBLE_PEAK_AMPLITUDE) {
+            Log.d(TAG, "Failing fast on silent timeline audio (peak=${extracted.peakAmplitude})")
+            error("Timeline audio is silent")
+        }
+        coroutineContext.ensureActive()
+
+        val chunks = if (preferences.skipSilenceGaps && !musicMode) {
+            SilenceSplitter.splitSpeechChunks(samples)
+        } else {
+            listOf(SpeechChunk(0, samples.size))
+        }
+        return PreparedAudio(modelFile = modelFile, extracted = extracted, chunks = chunks)
+    }
+
+    private fun buildContextKeyAndThreads(
+        modelFile: File,
+        useDtwOverride: Boolean?,
+        numThreadsOverride: Int?,
+    ): Pair<WhisperContextKey, Int> {
+        val useDtw = useDtwOverride ?: preferences.useAccurateDtw
+        val dtwPreset = if (useDtw) {
+            WhisperModelTier.dtwPresetForFileName(modelFile.name)
+        } else {
+            WhisperModelTier.DTW_PRESET_NONE
+        }
+        val useFlashAttn = (dtwPreset == WhisperModelTier.DTW_PRESET_NONE)
+        val fastCores = CpuTopology.recommendedThreadCount()
+        val numThreads = numThreadsOverride ?: preferences.threadMode.resolveThreads(fastCores)
+        return WhisperContextKey(
+            modelPath = modelFile.absolutePath,
+            useFlashAttn = useFlashAttn,
+            dtwPreset = dtwPreset,
+        ) to numThreads
+    }
+
+    private suspend fun runPassLocked(
+        contextPtr: Long,
+        samples: FloatArray,
+        chunks: List<SpeechChunk>,
+        languageCode: String,
+        numThreads: Int,
+        musicMode: Boolean,
+        translateToEnglish: Boolean,
+        onPassProgress: (Float) -> Unit,
+        onPartialCues: (List<LyricCue>) -> Unit,
+    ): PassOutput {
+        val totalChunkSamples = chunks.sumOf { it.sampleCount.toLong() }.coerceAtLeast(1L)
+        var completedSamples = 0L
+        val accumulatedCues = mutableListOf<LyricCue>()
+        var sawRawSegment = false
+
+        for (chunk in chunks) {
+            coroutineContext.ensureActive()
+            val chunkSamples = if (chunk.startSample == 0 && chunk.endSample == samples.size) {
+                samples
+            } else {
+                samples.copyOfRange(chunk.startSample, chunk.endSample)
+            }
+            val chunkOffsetUs = (chunk.startSample.toLong() * 1_000_000L) /
+                AudioResampler.TARGET_SAMPLE_RATE.toLong()
+            val chunkWeight = chunk.sampleCount.toLong()
+            val streamedChunkSegments = mutableListOf<RawWhisperSegment>()
+
+            val rawSegments = nativeBridge.transcribe(
+                contextPtr = contextPtr,
+                samples = chunkSamples,
+                language = languageCode,
+                numThreads = numThreads,
+                musicMode = musicMode,
+                translateToEnglish = translateToEnglish,
+                callback = object : WhisperCallback {
+                    override fun onProgress(progressPercent: Int) {
+                        val chunkFrac = progressPercent.coerceIn(0, 100) / 100.0
+                        val overall = ((completedSamples + chunkWeight * chunkFrac) / totalChunkSamples)
+                            .toFloat()
+                            .coerceIn(0f, 1f)
+                        onPassProgress(overall)
+                    }
+
+                    override fun onSegment(segment: RawWhisperSegment) {
+                        sawRawSegment = true
+                        streamedChunkSegments += segment
+                        val chunkCues = SilenceSplitter.shiftCuesByOffset(
+                            cues = WhisperWordGrouper.groupSegments(streamedChunkSegments.toList()),
+                            offsetUs = chunkOffsetUs,
+                        )
+                        onPartialCues(reindexCues(accumulatedCues + chunkCues))
+                    }
+                },
+            )
+            coroutineContext.ensureActive()
+
+            if (rawSegments.isNotEmpty()) {
+                sawRawSegment = true
+            }
+            val finalizedChunkCues = SilenceSplitter.shiftCuesByOffset(
+                cues = WhisperWordGrouper.groupSegments(rawSegments.toList()),
+                offsetUs = chunkOffsetUs,
+            )
+            accumulatedCues += finalizedChunkCues
+            completedSamples += chunkWeight
+            onPassProgress((completedSamples.toFloat() / totalChunkSamples.toFloat()).coerceIn(0f, 1f))
+        }
+        return PassOutput(cues = reindexCues(accumulatedCues), sawRawSegment = sawRawSegment)
+    }
 
     private fun getOrLoadContextLocked(key: WhisperContextKey, displayName: String): Long {
         if (cachedContextPtr != 0L && cachedContextKey == key) {
@@ -337,5 +581,7 @@ class OfflineLyricsGenerator(
 
     companion object {
         private const val TAG = "OfflineLyricsGenerator"
+        const val ENGLISH_ONLY_MODEL_ERROR =
+            "Selected Whisper model is English-only. Switch to a multilingual Tiny, Base, or Small model in Settings to translate."
     }
 }

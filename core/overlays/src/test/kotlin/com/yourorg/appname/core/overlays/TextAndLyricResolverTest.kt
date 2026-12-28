@@ -1,6 +1,7 @@
 package com.yourorg.appname.core.overlays
 
 import com.yourorg.appname.core.model.LyricCue
+import com.yourorg.appname.core.model.LyricDisplayMode
 import com.yourorg.appname.core.model.LyricStyleConfig
 import com.yourorg.appname.core.model.LyricStylePreset
 import com.yourorg.appname.core.model.LyricWord
@@ -173,6 +174,10 @@ class TextAndLyricResolverTest {
             baseStyle.copy(strokeWidthPx = 8f),
             baseStyle.copy(strokeColorArgb = 0xFFFF0000L),
             baseStyle.copy(letterSpacingEm = 0.1f),
+            baseStyle.copy(displayMode = LyricDisplayMode.TRANSLATED_ONLY),
+            baseStyle.copy(displayMode = LyricDisplayMode.BILINGUAL_STACKED),
+            baseStyle.copy(translationFontScale = 0.65f),
+            baseStyle.copy(translationColorArgb = 0xFF00D1FFL),
         )
         for (mutated in mutatedStyles) {
             assertNotEquals(
@@ -181,5 +186,15 @@ class TextAndLyricResolverTest {
                 TextAndLyricResolver.computeTextAndLyricSignature(listOf(baseText), baseLyric, mutated),
             )
         }
+
+        // Changing translatedText on active lyric cue invalidates signature
+        assertNotEquals(
+            baseSig,
+            TextAndLyricResolver.computeTextAndLyricSignature(
+                listOf(baseText),
+                baseLyric.copy(cue = baseLyric.cue.copy(translatedText = "Beat EN")),
+                baseStyle,
+            ),
+        )
     }
 }

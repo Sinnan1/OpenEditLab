@@ -22,6 +22,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
 import com.yourorg.appname.core.model.ImageOverlay
 import com.yourorg.appname.core.model.LyricCue
+import com.yourorg.appname.core.model.LyricDisplayMode
 import com.yourorg.appname.core.model.LyricStyleConfig
 import com.yourorg.appname.core.model.LyricStylePreset
 import com.yourorg.appname.core.model.TextAlignment
@@ -700,18 +701,36 @@ open class TimelineBitmapOverlay(
             baseFontSizePx
         }
         val letterSpace = style.letterSpacingEm.coerceIn(-0.05f, 0.40f)
-
         val uppercase = style.preset == LyricStylePreset.BOLD_REEL
-        val plainText = buildLyricPlainText(activeLyric.cue, uppercase)
-        if (plainText.isBlank()) return
+        val translatedRaw = activeLyric.cue.translatedText?.trim()?.takeIf { it.isNotEmpty() }
 
-        val styledText = buildLyricSpannable(
-            cue = activeLyric.cue,
-            wordIndex = activeLyric.wordIndex,
-            preset = style.preset,
-            textColor = textColor,
-            highlightColor = highlightColor,
-        )
+        // Resolve primary & optional stacked translation line based on displayMode
+        val showTranslationOnly = style.displayMode == LyricDisplayMode.TRANSLATED_ONLY && translatedRaw != null
+        val showStackedTranslation = style.displayMode == LyricDisplayMode.BILINGUAL_STACKED && translatedRaw != null
+
+        val primaryPlainText: String
+        val primaryStyledText: CharSequence
+        val primaryStrokeSource: CharSequence
+        if (showTranslationOnly) {
+            primaryPlainText = if (uppercase) translatedRaw.uppercase(Locale.getDefault()) else translatedRaw
+            primaryStyledText = primaryPlainText
+            primaryStrokeSource = primaryPlainText
+        } else {
+            primaryPlainText = buildLyricPlainText(activeLyric.cue, uppercase)
+            primaryStyledText = buildLyricSpannable(
+                cue = activeLyric.cue,
+                wordIndex = activeLyric.wordIndex,
+                preset = style.preset,
+                textColor = textColor,
+                highlightColor = highlightColor,
+            )
+            primaryStrokeSource = if (style.preset == LyricStylePreset.BOLD_REEL) {
+                buildBoldReelStrokeSpannable(activeLyric.cue, activeLyric.wordIndex)
+            } else {
+                primaryPlainText
+            }
+        }
+        if (primaryPlainText.isBlank()) return
 
         fillTextPaint.apply {
             this.typeface = typeface
@@ -724,19 +743,59 @@ open class TimelineBitmapOverlay(
             clearShadowLayer()
             maskFilter = null
         }
+        val primaryLayout = buildStaticLayout(primaryStyledText, fillTextPaint, maxWidthPx)
 
-        val fillLayout = buildStaticLayout(styledText, fillTextPaint, maxWidthPx)
-        val totalHeight = fillLayout.height.toFloat()
+        // Optional stacked English translation layout below the original line
+        val transScale = style.translationFontScale.coerceIn(0.55f, 1.10f)
+        val transFontSizePx = baseFontSizePx * transScale
+        val transColor = style.translationColorArgb.toInt()
+        val transGapPx = if (showStackedTranslation) 6f * resolutionScale else 0f
+        val transLayout = if (showStackedTranslation) {
+            fillTextPaint.apply {
+                this.typeface = typeface
+                textSize = transFontSizePx
+                color = transColor
+                isFakeBoldText = false
+                textSkewX = 0f
+                isUnderlineText = false
+                letterSpacing = letterSpace * 0.5f
+                clearShadowLayer()
+                maskFilter = null
+            }
+            buildStaticLayout(translatedRaw, fillTextPaint, maxWidthPx, lineSpacingMult = 1.06f)
+        } else {
+            null
+        }
+
+        val combinedHeight = primaryLayout.height.toFloat() +
+            (if (transLayout != null) transGapPx + transLayout.height.toFloat() else 0f)
+        val safeMarginY = 18f * resolutionScale
+        val rawCenterY = style.yNorm.coerceIn(0.10f, 0.92f) * height
+        val minTopY = safeMarginY
+        val maxTopY = (height - safeMarginY - combinedHeight).coerceAtLeast(minTopY)
+        val topY = (rawCenterY - combinedHeight / 2f).coerceIn(minTopY, maxTopY)
         val cx = width / 2f
-        val cy = style.yNorm.coerceIn(0.10f, 0.92f) * height
 
         val saveCount = targetCanvas.save()
-        targetCanvas.translate(cx - maxWidthPx / 2f, cy - totalHeight / 2f)
+        targetCanvas.translate(cx - maxWidthPx / 2f, topY)
 
         if (style.preset == LyricStylePreset.PILL_BOX) {
             val padH = 16f * resolutionScale
             val padV = 8f * resolutionScale
-            computeTightBounds(fillLayout, padH, padV, pillRect)
+            computeTightBounds(primaryLayout, padH, padV, pillRect)
+            if (transLayout != null) {
+                var tMinLeft = Float.MAX_VALUE
+                var tMaxRight = 0f
+                for (line in 0 until transLayout.lineCount) {
+                    tMinLeft = min(tMinLeft, transLayout.getLineLeft(line))
+                    tMaxRight = max(tMaxRight, transLayout.getLineRight(line))
+                }
+                if (tMinLeft != Float.MAX_VALUE) {
+                    pillRect.left = min(pillRect.left, tMinLeft - padH)
+                    pillRect.right = max(pillRect.right, tMaxRight + padH)
+                }
+                pillRect.bottom = combinedHeight + padV
+            }
             bgPaint.color = Color.argb(185, 10, 10, 14)
             val corner = 12f * resolutionScale
             targetCanvas.drawRoundRect(pillRect, corner, corner, bgPaint)
@@ -744,20 +803,17 @@ open class TimelineBitmapOverlay(
 
         val strokeWidthPx = when (style.preset) {
             LyricStylePreset.BOLD_REEL -> max(style.strokeWidthPx, 6.5f) * resolutionScale
-            LyricStylePreset.KARAOKE_HIGHLIGHT -> style.strokeWidthPx.coerceAtLeast(0f) * resolutionScale
-            LyricStylePreset.MINIMAL_CENTER, LyricStylePreset.PILL_BOX ->
-                style.strokeWidthPx.coerceAtLeast(0f) * resolutionScale
+            LyricStylePreset.KARAOKE_HIGHLIGHT,
+            LyricStylePreset.MINIMAL_CENTER,
+            LyricStylePreset.PILL_BOX,
+            -> style.strokeWidthPx.coerceAtLeast(0f) * resolutionScale
         }
-        val strokeSource = if (style.preset == LyricStylePreset.BOLD_REEL) {
-            buildBoldReelStrokeSpannable(activeLyric.cue, activeLyric.wordIndex)
-        } else {
-            plainText
-        }
+        val hasStroke = strokeWidthPx > 0.1f && Color.alpha(style.strokeColorArgb.toInt()) > 0
 
-        // Shadow pass for lyrics
+        // --- Primary line passes ---
         drawShadowPass(
             canvas = targetCanvas,
-            text = strokeSource,
+            text = primaryStrokeSource,
             shadow = style.shadow,
             combinedAlpha = 1f,
             resolutionScale = resolutionScale,
@@ -772,11 +828,9 @@ open class TimelineBitmapOverlay(
             letterSpacingEm = letterSpace,
             strokeWidthPx = strokeWidthPx,
         )
-
-        // Glow pass for lyrics
         drawGlowPass(
             canvas = targetCanvas,
-            text = strokeSource,
+            text = primaryStrokeSource,
             glow = style.glow,
             combinedAlpha = 1f,
             resolutionScale = resolutionScale,
@@ -790,9 +844,6 @@ open class TimelineBitmapOverlay(
             isUnderline = false,
             letterSpacingEm = letterSpace,
         )
-
-        // Stroke pass (uncolored text so ForegroundColorSpan doesn't tint outline)
-        val hasStroke = strokeWidthPx > 0.1f && Color.alpha(style.strokeColorArgb.toInt()) > 0
         if (hasStroke) {
             strokeTextPaint.apply {
                 this.typeface = typeface
@@ -806,11 +857,54 @@ open class TimelineBitmapOverlay(
                 clearShadowLayer()
                 maskFilter = null
             }
-            val strokeLayout = buildStaticLayout(strokeSource, strokeTextPaint, maxWidthPx)
-            strokeLayout.draw(targetCanvas)
+            buildStaticLayout(primaryStrokeSource, strokeTextPaint, maxWidthPx).draw(targetCanvas)
+        }
+        primaryLayout.draw(targetCanvas)
+
+        // --- Stacked English translation line passes ---
+        if (transLayout != null && translatedRaw != null) {
+            val transTop = primaryLayout.height.toFloat() + transGapPx
+            val transStrokePx = (strokeWidthPx * transScale).coerceAtLeast(if (hasStroke) 2.2f * resolutionScale else 0f)
+            val transSave = targetCanvas.save()
+            targetCanvas.translate(0f, transTop)
+
+            drawShadowPass(
+                canvas = targetCanvas,
+                text = translatedRaw,
+                shadow = style.shadow,
+                combinedAlpha = 0.92f,
+                resolutionScale = resolutionScale,
+                typeface = typeface,
+                fontSizePx = transFontSizePx,
+                maxWidthPx = maxWidthPx,
+                alignment = Layout.Alignment.ALIGN_CENTER,
+                lineSpacingMult = 1.06f,
+                isBold = false,
+                skewX = 0f,
+                isUnderline = false,
+                letterSpacingEm = letterSpace * 0.5f,
+                strokeWidthPx = transStrokePx,
+            )
+            if (hasStroke) {
+                strokeTextPaint.apply {
+                    this.typeface = typeface
+                    textSize = transFontSizePx
+                    strokeWidth = transStrokePx
+                    color = style.strokeColorArgb.toInt()
+                    isFakeBoldText = false
+                    textSkewX = 0f
+                    isUnderlineText = false
+                    letterSpacing = letterSpace * 0.5f
+                    clearShadowLayer()
+                    maskFilter = null
+                }
+                buildStaticLayout(translatedRaw, strokeTextPaint, maxWidthPx, lineSpacingMult = 1.06f)
+                    .draw(targetCanvas)
+            }
+            transLayout.draw(targetCanvas)
+            targetCanvas.restoreToCount(transSave)
         }
 
-        fillLayout.draw(targetCanvas)
         targetCanvas.restoreToCount(saveCount)
     }
 
