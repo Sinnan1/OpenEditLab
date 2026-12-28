@@ -697,6 +697,63 @@ class EditorViewModelTest {
         assertEquals(zoomed, viewModel.uiState.value.project!!.videoClips.single().transform)
     }
 
+    @Test
+    fun snapAndTrackLinkTogglesRippleLinkedLayersWithAtomicUndo() = runTest {
+        val repo = createSeededRepo(emptyProject())
+        val metadataReader = FakeMediaMetadataReader(
+            map = mapOf(
+                "file:///v1.mp4" to VideoClipMetadata(4_000_000L, 1080, 1920, 0, true),
+                "file:///v2.mp4" to VideoClipMetadata(4_000_000L, 1080, 1920, 0, true),
+            ),
+        )
+        var nextId = 1
+        val viewModel = EditorViewModel(
+            projectId = "proj-1",
+            projectRepository = repo,
+            metadataReader = metadataReader,
+            clockEpochMs = { 16_000L },
+            idGenerator = { "id-${nextId++}" },
+        )
+        advanceUntilIdle()
+
+        assertTrue(viewModel.uiState.value.isSnapEnabled)
+        assertFalse(viewModel.uiState.value.isTrackLinkEnabled)
+
+        viewModel.onToggleSnap()
+        assertFalse(viewModel.uiState.value.isSnapEnabled)
+        viewModel.onToggleTrackLink()
+        assertTrue(viewModel.uiState.value.isTrackLinkEnabled)
+
+        viewModel.onImportVideoUris(listOf("file:///v1.mp4", "file:///v2.mp4"))
+        advanceUntilIdle()
+        viewModel.onAddTextOverlay(atPositionUs = 5_000_000L)
+        advanceUntilIdle()
+        assertEquals(5_000_000L, viewModel.uiState.value.project!!.textOverlays.single().startUs)
+
+        // Trim v1 from 4s -> 2.5s (-1.5s) with Track Link ON -> text shifts 5s -> 3.5s
+        viewModel.onTrimClip("id-1", 0L, 2_500_000L)
+        advanceUntilIdle()
+        assertEquals(3_500_000L, viewModel.uiState.value.project!!.textOverlays.single().startUs)
+
+        // Atomic Undo reverts BOTH clip trim and text shift together
+        viewModel.onUndo()
+        advanceUntilIdle()
+        assertEquals(4_000_000L, viewModel.uiState.value.project!!.videoClips[0].trimmedDurationUs)
+        assertEquals(5_000_000L, viewModel.uiState.value.project!!.textOverlays.single().startUs)
+
+        // Delete v1 (0..4s) with Track Link ON -> text shifts 5s -> 1s
+        viewModel.onSelectClip("id-1")
+        viewModel.onDeleteSelectedClip()
+        advanceUntilIdle()
+        assertEquals(1_000_000L, viewModel.uiState.value.project!!.textOverlays.single().startUs)
+
+        // Atomic Undo restores v1 and text at 5s
+        viewModel.onUndo()
+        advanceUntilIdle()
+        assertEquals(2, viewModel.uiState.value.project!!.videoClips.size)
+        assertEquals(5_000_000L, viewModel.uiState.value.project!!.textOverlays.single().startUs)
+    }
+
     private class FakeMediaMetadataReader(
         private val map: Map<String, VideoClipMetadata>,
         private val audioMap: Map<String, AudioClipMetadata> = emptyMap(),

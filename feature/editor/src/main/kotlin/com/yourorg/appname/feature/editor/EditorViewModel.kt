@@ -271,7 +271,11 @@ class EditorViewModel(
     fun onDeleteSelectedClip() {
         val current = _uiState.value.project ?: return
         val targetId = _uiState.value.selectedClipId ?: return
-        val deleted = TimelineOperations.deleteClip(current, targetId)
+        val deleted = TimelineOperations.deleteVideoClip(
+            project = current,
+            clipId = targetId,
+            rippleLinkedLayers = _uiState.value.isTrackLinkEnabled,
+        )
         if (deleted == current) return
         applyEdit(deleted, selection = TimelineSelection.None)
     }
@@ -282,9 +286,23 @@ class EditorViewModel(
         newTrimEndUs: Long,
     ) {
         val current = _uiState.value.project ?: return
-        val trimmed = TimelineOperations.trimClip(current, clipId, newTrimStartUs, newTrimEndUs)
+        val trimmed = TimelineOperations.trimVideoClip(
+            project = current,
+            clipId = clipId,
+            newTrimStartUs = newTrimStartUs,
+            newTrimEndUs = newTrimEndUs,
+            rippleLinkedLayers = _uiState.value.isTrackLinkEnabled,
+        )
         if (trimmed == current) return
         applyEdit(trimmed, selection = TimelineSelection.VideoClipSelection(clipId))
+    }
+
+    fun onToggleSnap() {
+        _uiState.update { it.copy(isSnapEnabled = !it.isSnapEnabled) }
+    }
+
+    fun onToggleTrackLink() {
+        _uiState.update { it.copy(isTrackLinkEnabled = !it.isTrackLinkEnabled) }
     }
 
     fun onUpdateVideoClipVolume(

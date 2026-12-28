@@ -28,6 +28,7 @@ object TimelineOperations {
         clipId: String,
         newTrimStartUs: Long,
         newTrimEndUs: Long,
+        rippleLinkedLayers: Boolean = false,
     ): Project {
         val clipIndex = project.videoClips.indexOfFirst { it.id == clipId }
         if (clipIndex == -1) return project
@@ -53,8 +54,32 @@ object TimelineOperations {
         }
 
         val updated = clip.copy(trimStartUs = clampedStart, trimEndUs = clampedEnd)
-        return project.replaceClipAt(clipIndex, updated)
+        if (updated == clip) return project
+
+        val oldClipStartUs = clipStartPositionUs(project, clipId) ?: 0L
+        val oldClipEndUs = oldClipStartUs + clip.trimmedDurationUs
+        val deltaUs = updated.trimmedDurationUs - clip.trimmedDurationUs
+
+        val afterTrim = project.replaceClipAt(clipIndex, updated)
+        return if (rippleLinkedLayers && deltaUs != 0L) {
+            rippleSecondaryLayers(
+                project = afterTrim,
+                editPointUs = oldClipEndUs,
+                deltaUs = deltaUs,
+                deletedEndUs = null,
+            )
+        } else {
+            afterTrim
+        }
     }
+
+    fun trimVideoClip(
+        project: Project,
+        clipId: String,
+        newTrimStartUs: Long,
+        newTrimEndUs: Long,
+        rippleLinkedLayers: Boolean = false,
+    ): Project = trimClip(project, clipId, newTrimStartUs, newTrimEndUs, rippleLinkedLayers)
 
     fun splitClipAtTimelinePosition(
         project: Project,
@@ -96,10 +121,114 @@ object TimelineOperations {
         return project
     }
 
-    fun deleteClip(project: Project, clipId: String): Project {
+    fun deleteClip(
+        project: Project,
+        clipId: String,
+        rippleLinkedLayers: Boolean = false,
+    ): Project {
+        val clipIndex = project.videoClips.indexOfFirst { it.id == clipId }
+        if (clipIndex == -1) return project
+        val targetClip = project.videoClips[clipIndex]
+        val deletedStartUs = clipStartPositionUs(project, clipId) ?: 0L
+        val deletedDurationUs = targetClip.trimmedDurationUs
+        val deletedEndUs = deletedStartUs + deletedDurationUs
+
         val updatedClips = project.videoClips.filterNot { it.id == clipId }
-        if (updatedClips.size == project.videoClips.size) return project
-        return project.copy(videoClips = updatedClips)
+        val afterDelete = project.copy(videoClips = updatedClips)
+        return if (rippleLinkedLayers && deletedDurationUs > 0L) {
+            rippleSecondaryLayers(
+                project = afterDelete,
+                editPointUs = deletedStartUs,
+                deltaUs = -deletedDurationUs,
+                deletedEndUs = deletedEndUs,
+            )
+        } else {
+            afterDelete
+        }
+    }
+
+    fun deleteVideoClip(
+        project: Project,
+        clipId: String,
+        rippleLinkedLayers: Boolean = false,
+    ): Project = deleteClip(project, clipId, rippleLinkedLayers)
+
+    /**
+     * Shifts downstream secondary layers (`imageOverlays`, `textOverlays`, `lyricCues` incl. nested
+     * `LyricWord` timings, and `audioClips.timelineStartUs`) to stay locked to main video edits.
+     *
+     * When [deletedEndUs] is provided (clip deletion), layers whose start falls inside
+     * `[editPointUs, deletedEndUs)` are clamped safely to [editPointUs] preserving duration.
+     */
+    fun rippleSecondaryLayers(
+        project: Project,
+        editPointUs: Long,
+        deltaUs: Long,
+        deletedEndUs: Long? = null,
+    ): Project {
+        if (deltaUs == 0L) return project
+        val safeEditPointUs = editPointUs.coerceAtLeast(0L)
+        val downstreamThresholdUs = deletedEndUs ?: safeEditPointUs
+
+        fun shiftStart(originalStartUs: Long): Long = when {
+            originalStartUs >= downstreamThresholdUs -> (originalStartUs + deltaUs).coerceAtLeast(0L)
+            deletedEndUs != null && originalStartUs in safeEditPointUs until deletedEndUs -> safeEditPointUs
+            else -> originalStartUs
+        }
+
+        val updatedImages = project.imageOverlays.map { overlay ->
+            val nextStart = shiftStart(overlay.startUs)
+            if (nextStart == overlay.startUs) {
+                overlay
+            } else {
+                overlay.copy(startUs = nextStart, endUs = nextStart + overlay.durationUs)
+            }
+        }
+
+        val updatedTexts = project.textOverlays.map { overlay ->
+            val nextStart = shiftStart(overlay.startUs)
+            if (nextStart == overlay.startUs) {
+                overlay
+            } else {
+                overlay.copy(startUs = nextStart, endUs = nextStart + overlay.durationUs)
+            }
+        }
+
+        val updatedLyrics = project.lyricCues.map { cue ->
+            val nextStart = shiftStart(cue.startUs)
+            val appliedDelta = nextStart - cue.startUs
+            if (appliedDelta == 0L) {
+                cue
+            } else {
+                val durationUs = (cue.endUs - cue.startUs).coerceAtLeast(0L)
+                cue.copy(
+                    startUs = nextStart,
+                    endUs = nextStart + durationUs,
+                    words = cue.words.map { word ->
+                        val wDur = (word.endUs - word.startUs).coerceAtLeast(0L)
+                        val wStart = (word.startUs + appliedDelta).coerceAtLeast(0L)
+                        word.copy(startUs = wStart, endUs = wStart + wDur)
+                    },
+                )
+            }
+        }
+
+        val updatedAudio = project.audioClips.map { audio ->
+            val nextTimelineStart = shiftStart(audio.timelineStartUs)
+            if (nextTimelineStart == audio.timelineStartUs) {
+                audio
+            } else {
+                // Keep sourceDurationUs, trimStartUs, trimEndUs & source-relative beatMarkersUs intact.
+                audio.copy(timelineStartUs = nextTimelineStart)
+            }
+        }
+
+        return project.copy(
+            imageOverlays = updatedImages,
+            textOverlays = updatedTexts,
+            lyricCues = updatedLyrics,
+            audioClips = updatedAudio,
+        )
     }
 
     fun updateClipAdjustments(

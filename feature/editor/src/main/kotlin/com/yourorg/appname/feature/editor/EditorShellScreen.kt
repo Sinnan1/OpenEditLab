@@ -1077,7 +1077,11 @@ fun EditorShellScreen(
                         totalDurationUs = totalDurationUs,
                         isPlaying = isPlaying,
                         isImporting = uiState.isImporting,
+                        isSnapEnabled = uiState.isSnapEnabled,
+                        isTrackLinkEnabled = uiState.isTrackLinkEnabled,
                         thumbnailExtractor = thumbnailExtractor,
+                        onToggleSnap = viewModel::onToggleSnap,
+                        onToggleTrackLink = viewModel::onToggleTrackLink,
                         onPausePlayback = previewController::pause,
                         onSeekToUs = previewController::seekToUs,
                         onScrubPositionChanged = { scrubPositionUs = it },
@@ -1133,12 +1137,20 @@ fun EditorShellScreen(
                         onEditClick = { viewModel.onSelectClipAtPosition(displayedPositionUs) },
                         onEditTextClick = ::openTextEditorForSelected,
                         onSplitClick = {
-                            val beats = TimelineGeometry.resolveTimelineBeatMarkersUs(
-                                audioClips = project?.audioClips.orEmpty(),
-                                maxTimelineDurationUs = totalDurationUs,
-                            )
-                            val splitUs = TimelineGeometry.snapToNearestBeatUs(displayedPositionUs, beats)
-                                ?: displayedPositionUs
+                            val currentProject = project
+                            val splitUs = if (uiState.isSnapEnabled && currentProject != null) {
+                                val beats = TimelineGeometry.resolveTimelineBeatMarkersUs(
+                                    audioClips = currentProject.audioClips,
+                                    maxTimelineDurationUs = totalDurationUs,
+                                )
+                                TimelineGeometry.snapToNearestBeatUs(
+                                    targetUs = displayedPositionUs,
+                                    beatMarkersUs = beats,
+                                    snapThresholdUs = TimelineGeometry.DEFAULT_BEAT_SNAP_THRESHOLD_US,
+                                ) ?: displayedPositionUs
+                            } else {
+                                displayedPositionUs
+                            }
                             viewModel.onSplitAtPosition(splitUs)
                         },
                         onDeleteClick = {

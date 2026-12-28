@@ -32,7 +32,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.NearMe
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -72,6 +74,7 @@ import com.yourorg.appname.core.engine.ThumbnailExtractor
 import com.yourorg.appname.core.model.AudioClip
 import com.yourorg.appname.core.model.ImageOverlay
 import com.yourorg.appname.core.model.LyricCue
+import com.yourorg.appname.core.model.Project
 import com.yourorg.appname.core.model.TextOverlay
 import com.yourorg.appname.core.model.TimelineOperations
 import com.yourorg.appname.core.model.VideoClip
@@ -100,6 +103,8 @@ private val AudioPillBg = Color(0xFF124438)
 private val AudioPillBorder = Color(0xFF1FD6A0)
 private val BeatDotYellow = Color(0xFFFFD43B)
 private val BeatDotHalo = Color(0xCC0A0A0C)
+private val RailToggleOff = Color(0xFF6E6E78)
+private val RailToggleBg = Color(0xE614141A)
 
 private val RULER_HEIGHT = 24.dp
 private val VIDEO_TRACK_HEIGHT = 56.dp
@@ -143,7 +148,11 @@ fun FilmstripTimeline(
     totalDurationUs: Long,
     isPlaying: Boolean,
     isImporting: Boolean,
+    isSnapEnabled: Boolean = true,
+    isTrackLinkEnabled: Boolean = false,
     thumbnailExtractor: ThumbnailExtractor,
+    onToggleSnap: () -> Unit = {},
+    onToggleTrackLink: () -> Unit = {},
     onPausePlayback: () -> Unit,
     onSeekToUs: (Long) -> Unit,
     onScrubPositionChanged: (Long?) -> Unit,
@@ -190,12 +199,17 @@ fun FilmstripTimeline(
     var lastSeekDispatchMs by remember { mutableLongStateOf(0L) }
     var activeTrim by remember { mutableStateOf<ActiveTrimState?>(null) }
     var activeLayerDrag by remember { mutableStateOf<ActiveLayerDragState?>(null) }
-    var snappedBeatUs by remember { mutableStateOf<Long?>(null) }
+    var activeSnapAnchor by remember { mutableStateOf<SnapAnchor?>(null) }
+    var lastScrollValue by remember { mutableStateOf(0) }
+    var lastScrollTimeMs by remember { mutableLongStateOf(0L) }
+    val snappedBeatUs = activeSnapAnchor?.takeIf { it.kind == SnapAnchorKind.BEAT_MARKER }?.timestampUs
 
     val isInteractingWithItem = activeTrim != null || activeLayerDrag != null
 
     val latestIsPlaying by rememberUpdatedState(isPlaying)
+    val latestIsSnapEnabled by rememberUpdatedState(isSnapEnabled)
     val latestTotalDurationUs by rememberUpdatedState(totalDurationUs)
+    val latestCurrentPositionUs by rememberUpdatedState(currentPositionUs)
     val latestPxPerSec by rememberUpdatedState(pxPerSec)
     val latestOnPause by rememberUpdatedState(onPausePlayback)
     val latestOnSeek by rememberUpdatedState(onSeekToUs)
@@ -221,18 +235,70 @@ fun FilmstripTimeline(
     val timelineBoundUs = remember(effectiveTotalDurationUs) {
         TimelineGeometry.computeTimelineBoundUs(effectiveTotalDurationUs)
     }
-    val timelineBeatMarkersUs = remember(audioClips, timelineBoundUs) {
-        TimelineGeometry.resolveTimelineBeatMarkersUs(audioClips, timelineBoundUs)
+    val snapProjectSnapshot = remember(displayClips, audioClips, imageOverlays, textOverlays, lyricCues) {
+        Project(
+            id = "snap",
+            name = "snap",
+            createdAtEpochMs = 0L,
+            updatedAtEpochMs = 0L,
+            videoClips = displayClips,
+            audioClips = audioClips,
+            imageOverlays = imageOverlays,
+            textOverlays = textOverlays,
+            lyricCues = lyricCues,
+        )
     }
-    val latestBeatMarkers by rememberUpdatedState(timelineBeatMarkersUs)
+    val latestSnapProject by rememberUpdatedState(snapProjectSnapshot)
+    val snapThresholdUs = remember(pxPerSec, densityValue) {
+        TimelineSnapEngine.computeZoomAwareSnapThresholdUs(pxPerSec, densityValue)
+    }
+    val latestSnapThresholdUs by rememberUpdatedState(snapThresholdUs)
 
-    fun maybeSnapToBeat(rawUs: Long): Long {
-        val snapped = TimelineGeometry.snapToNearestBeatUs(rawUs, latestBeatMarkers)
-        if (snapped != null && snapped != snappedBeatUs) {
+    fun applySnapResult(result: SnapResult): Long {
+        val nextAnchor = result.anchor
+        if (nextAnchor != null && nextAnchor.timestampUs != activeSnapAnchor?.timestampUs) {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
-        snappedBeatUs = snapped
-        return snapped ?: rawUs
+        activeSnapAnchor = nextAnchor
+        return result.snappedUs
+    }
+
+    fun snapSingleEdge(
+        rawUs: Long,
+        excludePlayhead: Boolean = false,
+        excludeLayerId: String? = null,
+    ): Long {
+        if (!latestIsSnapEnabled) {
+            activeSnapAnchor = null
+            return rawUs
+        }
+        val anchors = TimelineSnapEngine.collectSnapAnchors(
+            project = latestSnapProject,
+            playheadUs = latestCurrentPositionUs,
+            excludePlayhead = excludePlayhead,
+            excludeLayerId = excludeLayerId,
+        )
+        return applySnapResult(TimelineSnapEngine.snapSingleEdge(rawUs, anchors, latestSnapThresholdUs))
+    }
+
+    fun snapSpanMove(
+        rawStartUs: Long,
+        durationUs: Long,
+        excludeLayerId: String,
+    ): Long {
+        if (!latestIsSnapEnabled) {
+            activeSnapAnchor = null
+            return rawStartUs.coerceAtLeast(0L)
+        }
+        val anchors = TimelineSnapEngine.collectSnapAnchors(
+            project = latestSnapProject,
+            playheadUs = latestCurrentPositionUs,
+            excludePlayhead = false,
+            excludeLayerId = excludeLayerId,
+        )
+        return applySnapResult(
+            TimelineSnapEngine.snapSpanMove(rawStartUs, durationUs, anchors, latestSnapThresholdUs),
+        )
     }
 
     // Group audio clips by laneIndex for multi-lane rendering
@@ -290,11 +356,25 @@ fun FilmstripTimeline(
             if (latestIsPlaying) {
                 latestOnPause()
             }
-            val scrubUs = TimelineGeometry.pxToTimeUs(scrollState.value.toFloat(), latestPxPerSec)
+            val now = System.currentTimeMillis()
+            val dtMs = (now - lastScrollTimeMs).coerceAtLeast(1L)
+            val scrollDeltaPx = kotlin.math.abs(scrollState.value - lastScrollValue)
+            val speedDpPerSec = (scrollDeltaPx / densityValue) / (dtMs / 1000f)
+            lastScrollValue = scrollState.value
+            lastScrollTimeMs = now
+
+            val rawScrubUs = TimelineGeometry.pxToTimeUs(scrollState.value.toFloat(), latestPxPerSec)
                 .coerceIn(0L, latestTotalDurationUs.coerceAtLeast(0L))
+            // Velocity-gated CTI snapping: engage only on slow precision scrubs (<= 280 dp/s)
+            val scrubUs = if (speedDpPerSec <= TimelineSnapEngine.MAX_SCRUB_SNAP_VELOCITY_DP_PER_SEC) {
+                snapSingleEdge(rawScrubUs, excludePlayhead = true)
+                    .coerceIn(0L, latestTotalDurationUs.coerceAtLeast(0L))
+            } else {
+                activeSnapAnchor = null
+                rawScrubUs
+            }
             latestOnScrubPosition(scrubUs)
 
-            val now = System.currentTimeMillis()
             if (now - lastSeekDispatchMs >= SCRUB_SEEK_THROTTLE_MS) {
                 lastSeekDispatchMs = now
                 latestOnSeek(scrubUs)
@@ -303,10 +383,11 @@ fun FilmstripTimeline(
             wasScrollingByUser = false
             val rawFinalUs = TimelineGeometry.pxToTimeUs(scrollState.value.toFloat(), latestPxPerSec)
                 .coerceIn(0L, latestTotalDurationUs.coerceAtLeast(0L))
-            val finalUs = maybeSnapToBeat(rawFinalUs).coerceIn(0L, latestTotalDurationUs.coerceAtLeast(0L))
+            val finalUs = snapSingleEdge(rawFinalUs, excludePlayhead = true)
+                .coerceIn(0L, latestTotalDurationUs.coerceAtLeast(0L))
             latestOnSeek(finalUs)
             latestOnScrubPosition(null)
-            snappedBeatUs = null
+            activeSnapAnchor = null
         }
     }
 
@@ -343,7 +424,7 @@ fun FilmstripTimeline(
                                     if (activeTrim != null || activeLayerDrag != null) {
                                         activeTrim = null
                                         activeLayerDrag = null
-                                        snappedBeatUs = null
+                                        activeSnapAnchor = null
                                         latestOnScrubPosition(null)
                                     }
                                     if (latestIsPlaying) {
@@ -467,7 +548,10 @@ fun FilmstripTimeline(
                                         } else {
                                             layout.startUs + (preview.trimEndUs - preview.trimStartUs)
                                         }
-                                        val snappedCut = maybeSnapToBeat(rawCutUs)
+                                        val snappedCut = snapSingleEdge(
+                                            rawUs = rawCutUs,
+                                            excludeLayerId = originalClip.id,
+                                        )
                                         val adjustedPreview = if (snappedCut != rawCutUs) {
                                             val snapDeltaUs = snappedCut - rawCutUs
                                             TimelineGeometry.computeTrimPreview(
@@ -503,7 +587,7 @@ fun FilmstripTimeline(
                                     onTrimDragEnd = {
                                         val committed = activeTrim
                                         activeTrim = null
-                                        snappedBeatUs = null
+                                        activeSnapAnchor = null
                                         latestOnScrubPosition(null)
                                         if (!isPinching && committed != null) {
                                             onTrimClip(
@@ -515,7 +599,7 @@ fun FilmstripTimeline(
                                     },
                                     onTrimDragCancel = {
                                         activeTrim = null
-                                        snappedBeatUs = null
+                                        activeSnapAnchor = null
                                         latestOnScrubPosition(null)
                                     },
                                     modifier = Modifier
@@ -599,7 +683,8 @@ fun FilmstripTimeline(
                                 onBodyDrag = { deltaUs ->
                                     if (isPinching) return@DraggableLayerPill
                                     val dur = overlay.durationUs
-                                    val nextStart = (overlay.startUs + deltaUs).coerceAtLeast(0L)
+                                    val rawStart = (overlay.startUs + deltaUs).coerceAtLeast(0L)
+                                    val nextStart = snapSpanMove(rawStart, dur, excludeLayerId = overlay.id)
                                     activeLayerDrag = ActiveLayerDragState(
                                         kind = LayerKind.OVERLAY,
                                         id = overlay.id,
@@ -612,6 +697,7 @@ fun FilmstripTimeline(
                                 onBodyDragEnd = {
                                     val committed = activeLayerDrag
                                     activeLayerDrag = null
+                                    activeSnapAnchor = null
                                     if (committed != null) {
                                         onMoveImageOverlay(committed.id, committed.previewTrimStartUs)
                                     }
@@ -624,11 +710,13 @@ fun FilmstripTimeline(
                                     if (edge == TrimEdge.LEFT) {
                                         nextEnd = overlay.endUs
                                         val rawStart = (overlay.startUs + deltaUs).coerceIn(0L, nextEnd - minDur)
-                                        nextStart = maybeSnapToBeat(rawStart).coerceIn(0L, nextEnd - minDur)
+                                        nextStart = snapSingleEdge(rawStart, excludeLayerId = overlay.id)
+                                            .coerceIn(0L, nextEnd - minDur)
                                     } else {
                                         nextStart = overlay.startUs
                                         val rawEnd = (overlay.endUs + deltaUs).coerceAtLeast(nextStart + minDur)
-                                        nextEnd = maybeSnapToBeat(rawEnd).coerceAtLeast(nextStart + minDur)
+                                        nextEnd = snapSingleEdge(rawEnd, excludeLayerId = overlay.id)
+                                            .coerceAtLeast(nextStart + minDur)
                                     }
                                     activeLayerDrag = ActiveLayerDragState(
                                         kind = LayerKind.OVERLAY,
@@ -642,6 +730,7 @@ fun FilmstripTimeline(
                                 onTrimDragEnd = {
                                     val committed = activeLayerDrag
                                     activeLayerDrag = null
+                                    activeSnapAnchor = null
                                     if (committed != null) {
                                         onTrimImageOverlay(
                                             committed.id,
@@ -650,7 +739,10 @@ fun FilmstripTimeline(
                                         )
                                     }
                                 },
-                                onDragCancel = { activeLayerDrag = null },
+                                onDragCancel = {
+                                    activeLayerDrag = null
+                                    activeSnapAnchor = null
+                                },
                                 modifier = Modifier
                                     .offset(x = leftDp)
                                     .width(widthDp)
@@ -702,7 +794,8 @@ fun FilmstripTimeline(
                                 onBodyDrag = { deltaUs ->
                                     if (isPinching) return@DraggableLayerPill
                                     val dur = textOverlay.durationUs
-                                    val nextStart = (textOverlay.startUs + deltaUs).coerceAtLeast(0L)
+                                    val rawStart = (textOverlay.startUs + deltaUs).coerceAtLeast(0L)
+                                    val nextStart = snapSpanMove(rawStart, dur, excludeLayerId = textOverlay.id)
                                     activeLayerDrag = ActiveLayerDragState(
                                         kind = LayerKind.TEXT,
                                         id = textOverlay.id,
@@ -715,6 +808,7 @@ fun FilmstripTimeline(
                                 onBodyDragEnd = {
                                     val committed = activeLayerDrag
                                     activeLayerDrag = null
+                                    activeSnapAnchor = null
                                     if (committed != null) {
                                         onMoveTextOverlay(committed.id, committed.previewTrimStartUs)
                                     }
@@ -727,11 +821,13 @@ fun FilmstripTimeline(
                                     if (edge == TrimEdge.LEFT) {
                                         nextEnd = textOverlay.endUs
                                         val rawStart = (textOverlay.startUs + deltaUs).coerceIn(0L, nextEnd - minDur)
-                                        nextStart = maybeSnapToBeat(rawStart).coerceIn(0L, nextEnd - minDur)
+                                        nextStart = snapSingleEdge(rawStart, excludeLayerId = textOverlay.id)
+                                            .coerceIn(0L, nextEnd - minDur)
                                     } else {
                                         nextStart = textOverlay.startUs
                                         val rawEnd = (textOverlay.endUs + deltaUs).coerceAtLeast(nextStart + minDur)
-                                        nextEnd = maybeSnapToBeat(rawEnd).coerceAtLeast(nextStart + minDur)
+                                        nextEnd = snapSingleEdge(rawEnd, excludeLayerId = textOverlay.id)
+                                            .coerceAtLeast(nextStart + minDur)
                                     }
                                     activeLayerDrag = ActiveLayerDragState(
                                         kind = LayerKind.TEXT,
@@ -745,6 +841,7 @@ fun FilmstripTimeline(
                                 onTrimDragEnd = {
                                     val committed = activeLayerDrag
                                     activeLayerDrag = null
+                                    activeSnapAnchor = null
                                     if (committed != null) {
                                         onTrimTextOverlay(
                                             committed.id,
@@ -753,7 +850,10 @@ fun FilmstripTimeline(
                                         )
                                     }
                                 },
-                                onDragCancel = { activeLayerDrag = null },
+                                onDragCancel = {
+                                    activeLayerDrag = null
+                                    activeSnapAnchor = null
+                                },
                                 modifier = Modifier
                                     .offset(x = leftDp)
                                     .width(widthDp)
@@ -865,7 +965,13 @@ fun FilmstripTimeline(
                                         },
                                         onBodyDrag = { deltaUs ->
                                             if (isPinching) return@DraggableLayerPill
-                                            val nextStart = (audioClip.timelineStartUs + deltaUs).coerceAtLeast(0L)
+                                            val rawStart = (audioClip.timelineStartUs + deltaUs).coerceAtLeast(0L)
+                                            val effectiveDur = if (timelineBoundUs > 0L) {
+                                                minOf(audioClip.trimmedDurationUs, timelineBoundUs)
+                                            } else {
+                                                audioClip.trimmedDurationUs
+                                            }
+                                            val nextStart = snapSpanMove(rawStart, effectiveDur, excludeLayerId = audioClip.id)
                                             activeLayerDrag = ActiveLayerDragState(
                                                 kind = LayerKind.AUDIO,
                                                 id = audioClip.id,
@@ -878,6 +984,7 @@ fun FilmstripTimeline(
                                         onBodyDragEnd = {
                                             val committed = activeLayerDrag
                                             activeLayerDrag = null
+                                            activeSnapAnchor = null
                                             if (committed != null) {
                                                 onMoveAudioClip(committed.id, committed.previewTimelineStartUs)
                                             }
@@ -890,11 +997,19 @@ fun FilmstripTimeline(
                                             val nextTrimEnd: Long
                                             if (edge == TrimEdge.LEFT) {
                                                 nextTrimEnd = audioClip.trimEndUs.coerceIn(minDur, maxSource)
-                                                nextTrimStart = (audioClip.trimStartUs + deltaUs)
+                                                val rawTrimStart = (audioClip.trimStartUs + deltaUs)
+                                                    .coerceIn(0L, nextTrimEnd - minDur)
+                                                val rawTimelineEdge = audioClip.timelineStartUs + (rawTrimStart - audioClip.trimStartUs)
+                                                val snappedTimelineEdge = snapSingleEdge(rawTimelineEdge, excludeLayerId = audioClip.id)
+                                                nextTrimStart = (audioClip.trimStartUs + (snappedTimelineEdge - audioClip.timelineStartUs))
                                                     .coerceIn(0L, nextTrimEnd - minDur)
                                             } else {
                                                 nextTrimStart = audioClip.trimStartUs.coerceIn(0L, maxSource - minDur)
-                                                nextTrimEnd = (audioClip.trimEndUs + deltaUs)
+                                                val rawTrimEnd = (audioClip.trimEndUs + deltaUs)
+                                                    .coerceIn(nextTrimStart + minDur, maxSource)
+                                                val rawTimelineEnd = audioClip.timelineStartUs + (rawTrimEnd - nextTrimStart)
+                                                val snappedTimelineEnd = snapSingleEdge(rawTimelineEnd, excludeLayerId = audioClip.id)
+                                                nextTrimEnd = (nextTrimStart + (snappedTimelineEnd - audioClip.timelineStartUs))
                                                     .coerceIn(nextTrimStart + minDur, maxSource)
                                             }
                                             activeLayerDrag = ActiveLayerDragState(
@@ -909,6 +1024,7 @@ fun FilmstripTimeline(
                                         onTrimDragEnd = {
                                             val committed = activeLayerDrag
                                             activeLayerDrag = null
+                                            activeSnapAnchor = null
                                             if (committed != null) {
                                                 onTrimAudioClip(
                                                     committed.id,
@@ -919,7 +1035,7 @@ fun FilmstripTimeline(
                                         },
                                         onDragCancel = {
                                             activeLayerDrag = null
-                                            snappedBeatUs = null
+                                            activeSnapAnchor = null
                                         },
                                         modifier = Modifier.fillMaxSize(),
                                     )
@@ -995,6 +1111,51 @@ fun FilmstripTimeline(
             }
         }
 
+        // Active magnetic snap guide line (1.5dp full-height: gold for beat, cyan for cuts/CTI/edges)
+        val snapAnchor = activeSnapAnchor
+        if (snapAnchor != null) {
+            val guideColor = if (snapAnchor.kind == SnapAnchorKind.BEAT_MARKER) {
+                BeatDotYellow
+            } else {
+                TimelineAccent
+            }
+            val anchorPx = TimelineGeometry.timeUsToPx(snapAnchor.timestampUs, pxPerSec)
+            val centerViewportPx = with(density) { halfViewportDp.toPx() }
+            val screenXPx = centerViewportPx + (anchorPx - scrollState.value)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .offset { IntOffset(screenXPx.roundToInt(), 0) }
+                    .width(1.5.dp)
+                    .fillMaxHeight()
+                    .background(guideColor)
+                    .zIndex(9f),
+            )
+        }
+
+        // Compact Snap & Link rail toggle pills pinned neatly in top-right ruler header area
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 2.dp, end = 6.dp)
+                .zIndex(12f),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TimelineRailTogglePill(
+                icon = Icons.Rounded.NearMe,
+                label = "Snap",
+                enabled = isSnapEnabled,
+                onClick = onToggleSnap,
+            )
+            TimelineRailTogglePill(
+                icon = Icons.Rounded.Link,
+                label = "Link",
+                enabled = isTrackLinkEnabled,
+                onClick = onToggleTrackLink,
+            )
+        }
+
         // Fixed center white playhead (2dp wide) spanning ruler and all tracks
         Column(
             modifier = Modifier
@@ -1015,6 +1176,42 @@ fun FilmstripTimeline(
                     .background(Color.White),
             )
         }
+    }
+}
+
+@Composable
+private fun TimelineRailTogglePill(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val tint = if (enabled) TimelineAccent else RailToggleOff
+    val borderColor = if (enabled) TimelineAccent.copy(alpha = 0.7f) else TimelineBorder
+    Row(
+        modifier = Modifier
+            .height(20.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(RailToggleBg)
+            .border(1.dp, borderColor, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(11.dp),
+        )
+        Text(
+            text = label,
+            color = tint,
+            fontSize = 9.sp,
+            fontWeight = if (enabled) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+        )
     }
 }
 

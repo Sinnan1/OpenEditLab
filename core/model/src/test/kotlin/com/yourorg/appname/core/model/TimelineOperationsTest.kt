@@ -519,4 +519,83 @@ class TimelineOperationsTest {
         assertEquals(3.16f, TimelineOperations.computeFillScale(1920, 1080, 720, 1280), 0.02f)
         assertEquals(1.78f, TimelineOperations.computeFillScale(1080, 1080, 720, 1280), 0.02f)
     }
+
+    @Test
+    fun trimAndDeleteVideoClipWithRippleLinkedLayers() {
+        val base = Project(
+            id = "p-ripple",
+            name = "Ripple Test",
+            createdAtEpochMs = 100L,
+            updatedAtEpochMs = 100L,
+            videoClips = listOf(
+                clip("v1", 5_000_000L), // 0..5s
+                clip("v2", 5_000_000L), // 5..10s
+            ),
+            imageOverlays = listOf(
+                ImageOverlay(id = "img-early", sourceUri = "file:///e.png", startUs = 1_000_000L, endUs = 2_000_000L),
+                ImageOverlay(id = "img-mid", sourceUri = "file:///m.png", startUs = 3_000_000L, endUs = 4_000_000L),
+                ImageOverlay(id = "img-late", sourceUri = "file:///l.png", startUs = 6_000_000L, endUs = 8_000_000L),
+            ),
+            textOverlays = listOf(
+                TextOverlay(id = "txt-late", text = "Downstream", startUs = 5_500_000L, endUs = 7_500_000L),
+            ),
+            lyricCues = listOf(
+                LyricCue(
+                    id = "cue-late",
+                    text = "Hello world",
+                    startUs = 6_000_000L,
+                    endUs = 8_000_000L,
+                    words = listOf(
+                        LyricWord("Hello", 6_000_000L, 6_800_000L),
+                        LyricWord("world", 7_000_000L, 7_900_000L),
+                    ),
+                ),
+            ),
+            audioClips = listOf(
+                AudioClip(
+                    id = "aud-late",
+                    sourceUri = "file:///bgm.m4a",
+                    sourceDurationUs = 20_000_000L,
+                    timelineStartUs = 5_000_000L,
+                    trimStartUs = 2_000_000L,
+                    trimEndUs = 7_000_000L,
+                    beatMarkersUs = listOf(2_500_000L, 3_000_000L),
+                ),
+            ),
+        )
+
+        // 1. Trim v1 from 5s -> 3s (delta = -2s) with ripple OFF: secondary layers untouched
+        val noRipple = TimelineOperations.trimVideoClip(base, "v1", 0L, 3_000_000L, rippleLinkedLayers = false)
+        assertEquals(6_000_000L, noRipple.imageOverlays.first { it.id == "img-late" }.startUs)
+        assertEquals(5_000_000L, noRipple.audioClips.single().timelineStartUs)
+
+        // 2. Trim v1 from 5s -> 3s (delta = -2s) with ripple ON: downstream shifts by -2s, upstream stays
+        val rippledTrim = TimelineOperations.trimVideoClip(base, "v1", 0L, 3_000_000L, rippleLinkedLayers = true)
+        assertEquals(1_000_000L, rippledTrim.imageOverlays.first { it.id == "img-early" }.startUs)
+        assertEquals(3_000_000L, rippledTrim.imageOverlays.first { it.id == "img-mid" }.startUs)
+        assertEquals(4_000_000L, rippledTrim.imageOverlays.first { it.id == "img-late" }.startUs)
+        assertEquals(6_000_000L, rippledTrim.imageOverlays.first { it.id == "img-late" }.endUs)
+        assertEquals(3_500_000L, rippledTrim.textOverlays.single().startUs)
+        val shiftedCue = rippledTrim.lyricCues.single()
+        assertEquals(4_000_000L, shiftedCue.startUs)
+        assertEquals(6_000_000L, shiftedCue.endUs)
+        assertEquals(4_000_000L, shiftedCue.words[0].startUs)
+        assertEquals(4_800_000L, shiftedCue.words[0].endUs)
+        assertEquals(5_000_000L, shiftedCue.words[1].startUs)
+        assertEquals(5_900_000L, shiftedCue.words[1].endUs)
+        val shiftedAudio = rippledTrim.audioClips.single()
+        assertEquals(3_000_000L, shiftedAudio.timelineStartUs)
+        assertEquals(2_000_000L, shiftedAudio.trimStartUs)
+        assertEquals(listOf(2_500_000L, 3_000_000L), shiftedAudio.beatMarkersUs)
+
+        // 3. Delete v1 (0..5s) with ripple ON: downstream shifts by -5s, mid item inside deleted range clamps to 0s
+        val rippledDelete = TimelineOperations.deleteVideoClip(base, "v1", rippleLinkedLayers = true)
+        assertEquals(listOf("v2"), rippledDelete.videoClips.map { it.id })
+        assertEquals(0L, rippledDelete.imageOverlays.first { it.id == "img-early" }.startUs)
+        assertEquals(1_000_000L, rippledDelete.imageOverlays.first { it.id == "img-early" }.endUs)
+        assertEquals(0L, rippledDelete.imageOverlays.first { it.id == "img-mid" }.startUs)
+        assertEquals(1_000_000L, rippledDelete.imageOverlays.first { it.id == "img-mid" }.endUs)
+        assertEquals(1_000_000L, rippledDelete.imageOverlays.first { it.id == "img-late" }.startUs)
+        assertEquals(0L, rippledDelete.audioClips.single().timelineStartUs)
+    }
 }
