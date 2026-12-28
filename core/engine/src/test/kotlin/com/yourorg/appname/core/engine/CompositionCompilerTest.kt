@@ -229,6 +229,7 @@ class CompositionCompilerTest {
             overlayBitmapCache = cache,
         )
         assertTrue(withOverlay!!.effects.videoEffects.any { it is OverlayEffect })
+        assertTrue(withOverlay.effects.videoEffects.first() is com.yourorg.appname.core.overlays.LayerCompositeEffect)
     }
 
     @Test
@@ -266,6 +267,7 @@ class CompositionCompilerTest {
             liveLyricCuesProvider = { emptyList() },
         )
         assertTrue(previewEmpty!!.effects.videoEffects.any { it is OverlayEffect })
+        assertTrue(previewEmpty.effects.videoEffects.first() is com.yourorg.appname.core.overlays.LayerCompositeEffect)
 
         // Export mode (no live providers) SKIPS OverlayEffect when overlays/text/lyrics are empty
         val exportEmpty = compiler.compile(

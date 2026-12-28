@@ -272,6 +272,15 @@ fun EditorShellScreen(
     var showOpacityDrawer by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
     var liveOverlayPreview by remember { mutableStateOf<ImageOverlay?>(null) }
+    var studio by remember { mutableStateOf<StudioTab?>(null) }
+    fun finishStudio(commit: Boolean) {
+        if (studio == null) return
+        if (commit) liveOverlayPreview?.let(viewModel::onApplyLayerStyle)
+        studio = null
+        liveOverlayPreview = null
+        liveOverlayTransformHolder.setOverride(null)
+        previewController.refreshCurrentFrame()
+    }
     var liveTextPreview by remember { mutableStateOf<TextOverlay?>(null) }
     var liveVideoTransformPreview by remember { mutableStateOf<Pair<String, VideoTransform>?>(null) }
     var pendingFontTargetTextId by remember { mutableStateOf<String?>(null) }
@@ -295,6 +304,7 @@ fun EditorShellScreen(
         }
     }
     BackHandler(onBack = ::exitEditor)
+    BackHandler(enabled = studio != null) { finishStudio(false) }
 
     val pickFontLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -418,6 +428,7 @@ fun EditorShellScreen(
     }
 
     fun closeAllDrawers() {
+        finishStudio(false)
         showAdjustDrawer = false
         showEffectsDrawer = false
         showLyricsDrawer = false
@@ -517,7 +528,8 @@ fun EditorShellScreen(
     }
 
     fun openExportAndStart() {
-        val currentProject = uiState.project ?: return
+        finishStudio(true)
+        val currentProject = viewModel.uiState.value.project ?: return
         if (currentProject.videoClips.isEmpty()) {
             viewModel.showSnackbar("Add at least one clip to export")
             return
@@ -552,6 +564,14 @@ fun EditorShellScreen(
     val selectedImageOverlay = remember(project?.imageOverlays, uiState.selectedImageOverlayId) {
         project?.imageOverlays?.firstOrNull { it.id == uiState.selectedImageOverlayId }
     }
+    fun openStudio() {
+        val layer = selectedImageOverlay ?: return
+        closeAllDrawers()
+        previewController.pause()
+        if (displayedPositionUs !in layer.startUs until layer.endUs)
+            previewController.seekToUs(layer.startUs)
+        studio = StudioTab.Mask
+    }
     val selectedTextOverlay = remember(project?.textOverlays, uiState.selectedTextOverlayId) {
         project?.textOverlays?.firstOrNull { it.id == uiState.selectedTextOverlayId }
     }
@@ -571,6 +591,7 @@ fun EditorShellScreen(
         }
         if (selectedImageOverlay == null) {
             showOpacityDrawer = false
+            finishStudio(false)
             liveOverlayPreview = null
             liveOverlayTransformHolder.setOverride(null)
         }
@@ -773,7 +794,7 @@ fun EditorShellScreen(
                 saveStatus = uiState.saveStatus,
                 exportPreset = uiState.exportPreset,
                 hasClips = hasClips,
-                onClose = ::exitEditor,
+                onClose = { if (studio != null) finishStudio(false) else exitEditor() },
                 onToggleResolution = viewModel::onToggleExportPreset,
                 onExportClick = ::openExportAndStart,
             )
@@ -830,6 +851,7 @@ fun EditorShellScreen(
                 hasClips = hasClips,
                 previewController = previewController,
                 selectedActiveOverlay = activeOverlayForTransform,
+                studio = studio,
                 selectedOverlayAspectRatio = activeOverlayAspectRatio,
                 selectedActiveText = activeTextForTransform,
                 selectedActiveVideoClip = activeVideoClipForTransform,
@@ -897,17 +919,29 @@ fun EditorShellScreen(
                 totalDurationUs = totalDurationUs,
                 isPlaying = isPlaying,
                 hasClips = hasClips,
-                canUndo = uiState.canUndo,
-                canRedo = uiState.canRedo,
+                canUndo = if (studio != null) liveOverlayPreview != null else uiState.canUndo,
+                canRedo = studio == null && uiState.canRedo,
                 isFullscreen = isFullscreenPreview,
                 onTogglePlayPause = previewController::togglePlayPause,
-                onUndo = viewModel::onUndo,
-                onRedo = viewModel::onRedo,
+                onUndo = { if (studio != null) finishStudio(false) else viewModel.onUndo() },
+                onRedo = { if (studio == null) viewModel.onRedo() },
                 onToggleFullscreen = { isFullscreenPreview = !isFullscreenPreview },
             )
 
             // 4 & 5. Collapsible in Fullscreen preview; otherwise active CapCutToolSheet OR Timeline + Tool Dock
             if (!isFullscreenPreview) when {
+                studio != null && selectedImageOverlay != null -> {
+                    val layer = liveOverlayPreview ?: selectedImageOverlay
+                    OverlayStudio(layer, checkNotNull(studio), displayedPositionUs, resolvedOverlayCache,
+                        select = { studio = it },
+                        update = { fx ->
+                            val updated = layer.copy(style = fx)
+                            liveOverlayPreview = updated
+                            liveOverlayTransformHolder.setOverride(updated)
+                            previewController.refreshCurrentFrameThrottled()
+                        },
+                        done = { finishStudio(true) })
+                }
                 showAdjustDrawer && selectedClip != null -> {
                     AdjustDrawer(
                         currentParams = selectedClip.adjustments,
@@ -1158,6 +1192,7 @@ fun EditorShellScreen(
                     val isVideoMuted = allVideoClips.isNotEmpty() && allVideoClips.all { it.volume <= 0.001f }
 
                     FilmstripTimeline(
+                        onOpenStudio = ::openStudio,
                         clips = allVideoClips,
                         audioClips = project?.audioClips.orEmpty(),
                         imageOverlays = project?.imageOverlays.orEmpty(),
@@ -1291,6 +1326,7 @@ fun EditorShellScreen(
                         onSongPartClick = ::openAudioOffsetDrawer,
                         onBeatsClick = ::openBeatsDrawer,
                         onOpacityClick = ::openOpacityDrawer,
+                        onStudio = ::openStudio,
                         onAudioMenuClick = { viewModel.onSetBottomToolbarMode(BottomToolbarMode.AUDIO_MENU) },
                         onSoundsDeviceClick = ::launchAudioPicker,
                         onOverlayClick = ::launchImageOverlayPicker,
@@ -1455,6 +1491,7 @@ private fun EditorPreviewViewport(
     hasClips: Boolean,
     previewController: PreviewController,
     selectedActiveOverlay: ImageOverlay?,
+    studio: StudioTab?,
     selectedOverlayAspectRatio: Float,
     selectedActiveText: TextOverlay?,
     selectedActiveVideoClip: VideoClip?,
@@ -1530,7 +1567,7 @@ private fun EditorPreviewViewport(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(selectedActiveOverlay.id) {
+                            .pointerInput(selectedActiveOverlay.id, studio, selectedOverlayAspectRatio) {
                                 awaitEachGesture {
                                     awaitFirstDown(requireUnconsumed = false)
                                     var current = latestOverlay
@@ -1544,21 +1581,32 @@ private fun EditorPreviewViewport(
                                             val rotation = event.calculateRotation()
                                             if (pan.x != 0f || pan.y != 0f || zoom != 1f || rotation != 0f) {
                                                 mutated = true
-                                                current = current.copy(
-                                                    xNorm = (current.xNorm + pan.x / canvasWidthPx).coerceIn(0f, 1f),
-                                                    yNorm = (current.yNorm + pan.y / canvasHeightPx).coerceIn(0f, 1f),
-                                                    scale = (current.scale * zoom).coerceIn(
-                                                        TimelineOperations.MIN_OVERLAY_SCALE,
-                                                        TimelineOperations.MAX_OVERLAY_SCALE,
-                                                    ),
-                                                    rotationDegrees = current.rotationDegrees + rotation,
-                                                )
-                                                latestOnChange(current)
+                                                if (studio != null) {
+                                                    if (studio == StudioTab.Mask && current.style.mask != com.yourorg.appname.core.model.MaskShape.NONE) {
+                                                        val fx = current.style.drag(pan.x, pan.y, boxWidthPx, boxHeightPx, current.rotationDegrees)
+                                                        current = current.copy(style = fx.copy(
+                                                            size = (fx.size * zoom).coerceIn(.05f, 2f),
+                                                            angle = (fx.angle + rotation + 540f) % 360f - 180f,
+                                                        ))
+                                                        latestOnChange(current)
+                                                    }
+                                                } else {
+                                                    current = current.copy(
+                                                        xNorm = (current.xNorm + pan.x / canvasWidthPx).coerceIn(0f, 1f),
+                                                        yNorm = (current.yNorm + pan.y / canvasHeightPx).coerceIn(0f, 1f),
+                                                        scale = (current.scale * zoom).coerceIn(
+                                                            TimelineOperations.MIN_OVERLAY_SCALE,
+                                                            TimelineOperations.MAX_OVERLAY_SCALE,
+                                                        ),
+                                                        rotationDegrees = current.rotationDegrees + rotation,
+                                                    )
+                                                    latestOnChange(current)
+                                                }
                                                 event.changes.forEach { it.consume() }
                                             }
                                         }
                                     } while (pressed)
-                                    if (mutated) {
+                                    if (mutated && studio == null) {
                                         latestOnCommit(current)
                                     }
                                 }
@@ -1581,7 +1629,17 @@ private fun EditorPreviewViewport(
                                     color = EditorAccent,
                                     shape = RoundedCornerShape(4.dp),
                                 ),
-                        )
+                        ) {
+                            val fx = selectedActiveOverlay.style
+                            if (studio == StudioTab.Mask && fx.mask != com.yourorg.appname.core.model.MaskShape.NONE) {
+                                androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                                    val point = androidx.compose.ui.geometry.Offset(size.width * fx.cx, size.height * fx.cy)
+                                    drawCircle(Color.Black, 9.dp.toPx(), point)
+                                    drawCircle(EditorAccent, 7.dp.toPx(), point)
+                                    drawCircle(Color.White, 3.dp.toPx(), point)
+                                }
+                            }
+                        }
                     }
                 } else if (selectedActiveText != null) {
                     val latestText by rememberUpdatedState(selectedActiveText)
@@ -1944,6 +2002,7 @@ private fun EditorToolDock(
     onSongPartClick: () -> Unit,
     onBeatsClick: () -> Unit,
     onOpacityClick: () -> Unit,
+    onStudio: () -> Unit,
     onAudioMenuClick: () -> Unit,
     onSoundsDeviceClick: () -> Unit,
     onOverlayClick: () -> Unit,
@@ -2072,6 +2131,7 @@ private fun EditorToolDock(
                     DockToolItem(Icons.Rounded.ArrowDownward, "Backward", { onLayerStep(false) },
                         enabled = overlayIndex > 0)
                 }
+                DockToolItem(Icons.Rounded.Tune, "Studio", onStudio)
             }
 
             is TimelineSelection.TextOverlaySelection -> {

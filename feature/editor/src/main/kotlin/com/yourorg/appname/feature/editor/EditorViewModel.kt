@@ -634,6 +634,14 @@ class EditorViewModel(
         applyEdit(updated, selection = TimelineSelection.ImageOverlaySelection(overlayId))
     }
 
+    fun onApplyLayerStyle(layer: ImageOverlay) {
+        val project = _uiState.value.project ?: return
+        val updated = project.copy(imageOverlays = project.imageOverlays.map {
+            if (it.id == layer.id) it.copy(style = layer.style) else it
+        })
+        if (updated != project) applyEdit(updated, TimelineSelection.ImageOverlaySelection(layer.id))
+    }
+
     fun onReorderImageOverlay(overlayId: String, bringForward: Boolean) {
         val current = _uiState.value.project ?: return
         val updated = TimelineOperations.reorderImageOverlay(current, overlayId, bringForward)

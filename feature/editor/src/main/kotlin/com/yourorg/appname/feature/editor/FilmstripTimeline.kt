@@ -178,6 +178,7 @@ fun FilmstripTimeline(
     onTrimTextOverlay: (overlayId: String, newStartUs: Long, newEndUs: Long) -> Unit = { _, _, _ -> },
     onAddClipClick: () -> Unit,
     onAddAudioClick: () -> Unit,
+    onOpenStudio: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val selectedClipId = (selection as? TimelineSelection.VideoClipSelection)?.clipId
@@ -1211,7 +1212,7 @@ fun FilmstripTimeline(
             drag != null -> "Trim · ${formatClipSeconds(drag.previewTrimEndUs - drag.previewTrimStartUs)} long"
             selectedClipId != null -> "Video · Drag ends to trim"
             selectedAudioClipId != null -> "Audio · Drag to move"
-            selectedImageOverlayId != null -> "Overlay · Drag to move"
+            selectedImageOverlayId != null -> "Overlay Studio  ›   ·   Drag to move"
             selectedTextOverlayId != null -> "Text · Drag to move"
             else -> null
         }
@@ -1227,6 +1228,11 @@ fun FilmstripTimeline(
                     .widthIn(max = halfViewportDp - 3.dp)
                     .padding(start = 6.dp, top = 3.dp)
                     .background(if (isInteractingWithItem) TimelineAccent else TimelineBg, RoundedCornerShape(5.dp))
+                    .then(if (selectedImageOverlayId != null && !isInteractingWithItem)
+                        Modifier.background(TimelineAccent.copy(alpha = .13f), RoundedCornerShape(5.dp))
+                            .clickable(role = androidx.compose.ui.semantics.Role.Button,
+                                onClickLabel = "Open mask, blend and chroma controls", onClick = onOpenStudio)
+                    else Modifier)
                     .padding(horizontal = 5.dp, vertical = 2.dp),
             )
         }

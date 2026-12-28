@@ -193,6 +193,36 @@ data class OverlayVideo(
     val trimStartUs: Long = 0L,
 )
 
+@Serializable
+enum class MaskShape { NONE, CIRCLE, RECTANGLE, LINEAR, MIRROR, HEART, STAR }
+
+@Serializable
+enum class LayerBlend { NORMAL, SCREEN, MULTIPLY, OVERLAY, DIFFERENCE, ADD }
+
+@Serializable
+data class OverlayStyle(
+    val mask: MaskShape = MaskShape.NONE,
+    val cx: Float = .5f,
+    val cy: Float = .5f,
+    val size: Float = .85f,
+    val angle: Float = 0f,
+    val feather: Float = 0f,
+    val inverted: Boolean = false,
+    val blend: LayerBlend = LayerBlend.NORMAL,
+    val keyColor: Int? = null,
+    val intensity: Float = .25f,
+) {
+    fun drag(dx: Float, dy: Float, width: Float, height: Float, degrees: Float): OverlayStyle {
+        val a = Math.toRadians(degrees.toDouble())
+        val c = kotlin.math.cos(a).toFloat()
+        val s = kotlin.math.sin(a).toFloat()
+        return copy(
+            cx = (cx + (dx*c + dy*s) / width.coerceAtLeast(1f)).coerceIn(0f, 1f),
+            cy = (cy + (dy*c - dx*s) / height.coerceAtLeast(1f)).coerceIn(0f, 1f),
+        )
+    }
+}
+
 /** Shared visual layer. Older projects omit video and retain still-image semantics. */
 @Serializable
 data class ImageOverlay(
@@ -208,6 +238,7 @@ data class ImageOverlay(
     val opacity: Float = 1f,
     val zIndex: Int = 0,
     val video: OverlayVideo? = null,
+    val style: OverlayStyle = OverlayStyle(),
 ) {
     val durationUs: Long
         get() = (endUs - startUs).coerceAtLeast(0L)

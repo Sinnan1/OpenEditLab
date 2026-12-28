@@ -9,6 +9,29 @@ import org.junit.Test
 class TimelineOperationsTest {
 
     @Test
+    fun layerEffectsSurviveTimelineEditsAndLegacyLayersDefaultToNormal() {
+        val layer = ImageOverlay("one", "photo", startUs = 0, endUs = 2_000_000)
+        val legacy = ProjectJson.decodeFromString(ImageOverlay.serializer(),
+            """{"id":"one","sourceUri":"photo","startUs":0,"endUs":2000000}""")
+        assertEquals(layer, legacy)
+        val fx = OverlayStyle(mask = MaskShape.HEART, inverted = true, feather = .3f,
+            blend = LayerBlend.DIFFERENCE, keyColor = 0x00ff00, intensity = .25f)
+        val p = TimelineOperations.addImageOverlay(baseProject(listOf(clip("main", 8_000_000))),
+            layer.copy(style = fx))
+        val moved = TimelineOperations.moveImageOverlay(p, "one", 500_000)
+        val saved = ProjectJson.encodeToString(Project.serializer(), moved)
+        assertEquals(fx, ProjectJson.decodeFromString(Project.serializer(), saved).imageOverlays.single().style)
+    }
+
+    @Test
+    fun maskDragFollowsRotatedLayerAndClampsBounds() {
+        val moved = OverlayStyle().drag(0f, 20f, 100f, 50f, 90f)
+        assertEquals(.7f, moved.cx, .001f)
+        assertEquals(.5f, moved.cy, .001f)
+        assertEquals(0f, moved.drag(-500f, 0f, 100f, 50f, 0f).cx, .001f)
+    }
+
+    @Test
     fun videoLayersHaveIndependentSourceClocksAcrossTrimMoveAndSave() {
         val video = ImageOverlay("one", "file:///a.mp4", startUs = 1_000_000, endUs = 5_000_000,
             video = OverlayVideo(4_000_000, 640, 360))

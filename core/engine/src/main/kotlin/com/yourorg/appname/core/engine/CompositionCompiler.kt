@@ -8,6 +8,7 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.DefaultGainProvider
 import androidx.media3.common.audio.GainProcessor
 import androidx.media3.common.util.UnstableApi
+import com.yourorg.appname.core.overlays.LayerCompositeEffect
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
@@ -182,8 +183,11 @@ class CompositionCompiler {
                 val textsProvider = liveTextOverlaysProvider ?: { project.textOverlays }
                 val lyricsProvider = liveLyricCuesProvider ?: { project.lyricCues }
                 val styleProvider = liveLyricStyleProvider ?: { project.lyricStyle }
+                if (hasLiveOverlayProviders || hasImageOverlays) {
+                    add(LayerCompositeEffect(imagesProvider, overlayBitmapCache))
+                }
                 val bitmapOverlay = TimelineBitmapOverlay(
-                    imageOverlaysProvider = imagesProvider,
+                    imageOverlaysProvider = { emptyList() },
                     bitmapCache = overlayBitmapCache,
                     canvasWidth = width,
                     canvasHeight = height,
