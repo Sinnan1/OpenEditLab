@@ -43,6 +43,7 @@ dependencies {
     implementation(libs.androidx.compose.material.icons.extended)
 
     implementation(libs.androidx.media3.ui.compose)
+    implementation(libs.androidx.media3.exoplayer)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 

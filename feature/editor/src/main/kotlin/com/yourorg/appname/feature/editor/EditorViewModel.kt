@@ -716,6 +716,29 @@ class EditorViewModel(
         applyEdit(updated, selection = TimelineSelection.ImageOverlaySelection(overlayId))
     }
 
+    fun duplicateCanvasLayer() {
+        val state = _uiState.value
+        val project = state.project ?: return
+        fun shift(value: Float) = if (value > .88f) -.06f else .06f
+        fun shifted(keys: List<MotionKey>, dx: Float, dy: Float) = keys.map {
+            it.copy(x = (it.x+dx).coerceIn(0f,1f), y = (it.y+dy).coerceIn(0f,1f))
+        }
+        project.textOverlays.firstOrNull { it.id == state.selectedTextOverlayId }?.let {
+            val dx = shift(it.xNorm)
+            val dy = shift(it.yNorm)
+            insertText(it.copy(id = idGenerator(), xNorm = it.xNorm+dx, yNorm = it.yNorm+dy,
+                keys = shifted(it.keys, dx, dy)))
+            return
+        }
+        project.imageOverlays.firstOrNull { it.id == state.selectedImageOverlayId }?.let {
+            val dx = shift(it.xNorm)
+            val dy = shift(it.yNorm)
+            val copy = it.copy(id = idGenerator(), xNorm = it.xNorm+dx, yNorm = it.yNorm+dy,
+                keys = shifted(it.keys, dx, dy))
+            applyEdit(TimelineOperations.addImageOverlay(project, copy), selection = TimelineSelection.ImageOverlaySelection(copy.id))
+        }
+    }
+
     fun onDeleteImageOverlay(overlayId: String) {
         val current = _uiState.value.project ?: return
         val updated = TimelineOperations.deleteImageOverlay(current, overlayId)

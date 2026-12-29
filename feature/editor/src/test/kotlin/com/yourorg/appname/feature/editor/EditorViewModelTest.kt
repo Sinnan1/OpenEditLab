@@ -743,6 +743,17 @@ class EditorViewModelTest {
         assertEquals("Big Title", viewModel.uiState.value.project!!.textOverlays.single().text)
         assertEquals(TextAnimation.POP, viewModel.uiState.value.project!!.textOverlays.single().animation)
 
+        viewModel.duplicateCanvasLayer()
+        advanceUntilIdle()
+        val pair = viewModel.uiState.value.project!!.textOverlays
+        assertEquals(2, pair.size)
+        assertTrue(pair.first().id != pair.last().id)
+        assertTrue(pair.first().xNorm != pair.last().xNorm)
+        assertEquals(pair.first().text, pair.last().text)
+        viewModel.onUndo()
+        advanceUntilIdle()
+        assertEquals(textId, viewModel.uiState.value.project!!.textOverlays.single().id)
+
         viewModel.onMoveTextOverlay(textId, 2_000_000L)
         advanceUntilIdle()
         assertEquals(2_000_000L, viewModel.uiState.value.project!!.textOverlays.single().startUs)

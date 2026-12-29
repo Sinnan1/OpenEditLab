@@ -9,6 +9,22 @@ import org.junit.Test
 
 class TimelineGeometryTest {
     @Test
+    fun canvasUsesRotatedHitAreasAndSafeEdges() {
+        val box = CanvasBox("a", true, 100f, 100f, 120f, 30f, 90f)
+        assertTrue(box.contains(100f, 150f))
+        assertTrue(!box.contains(150f, 100f))
+        assertEquals(100f, alignAxis(103f, 20f, 200f, emptyList(), 6f).center, .01f)
+        assertEquals(30f, alignAxis(32f, 20f, 200f, emptyList(), 6f).center, .01f)
+        val gap = alignAxis(151f, 10f, 400f, listOf(30f..50f, 90f..110f), 5f)
+        val match = alignAxis(159f, 10f, 400f, listOf(30f..50f, 90f..110f), 5f)
+        assertEquals(160f, match.center, .01f)
+        assertEquals(listOf(50f..90f, 110f..150f), match.gaps)
+        assertEquals(103f, alignAxis(103f, 20f, 200f, emptyList(), 0f).center, .01f)
+        assertEquals(90f, alignAxis(89f, 10f, 400f, listOf(60f..120f), 5f).center, .01f)
+        assertEquals(151f, gap.center, .01f)
+    }
+
+    @Test
     fun textMagnetCatchesCenterAndReleasesWithoutOscillation() {
         assertEquals(.5f, snapTextAxis(.51f, .015f, false), .0001f)
         assertEquals(.5f, snapTextAxis(.52f, .015f, true), .0001f)

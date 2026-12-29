@@ -410,10 +410,8 @@ fun EditorShellScreen(
         }
     }
 
-    val pickImageOverlayLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    fun importOverlay(uri: android.net.Uri?) {
+        if (uri == null) return
         coroutineScope.launch {
             val overlayId = UUID.randomUUID().toString()
             val isVideo = context.contentResolver.getType(uri)?.startsWith("video/") == true
@@ -445,10 +443,8 @@ fun EditorShellScreen(
         }
     }
 
-    val pickVideosLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(),
-    ) { uris ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+    fun importVideos(uris: List<android.net.Uri>) {
+        if (uris.isEmpty()) return
         coroutineScope.launch {
             viewModel.setImporting(true)
             val persistedUris = uris.mapNotNull { sourceUri ->
@@ -469,9 +465,34 @@ fun EditorShellScreen(
         }
     }
 
+    val pickImageOverlayLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia(), ::importOverlay,
+    )
+    val pickVideosLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(),
+        ::importVideos,
+    )
+    var galleryOpen by remember { mutableStateOf(false) }
+    var galleryOverlay by remember { mutableStateOf(false) }
     fun launchVideoPicker() {
-        pickVideosLauncher.launch(
-            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
+        previewController.pause()
+        galleryOverlay = false
+        galleryOpen = true
+    }
+    if (galleryOpen) {
+        VideoGallery(
+            overlay = galleryOverlay,
+            onDismiss = { galleryOpen = false },
+            onBrowse = {
+                galleryOpen = false
+                if (galleryOverlay) pickImageOverlayLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                else pickVideosLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+            },
+            onAdd = {
+                galleryOpen = false
+                if (galleryOverlay) importOverlay(it.firstOrNull()) else importVideos(it)
+            },
         )
     }
 
@@ -480,9 +501,9 @@ fun EditorShellScreen(
     }
 
     fun launchImageOverlayPicker() {
-        pickImageOverlayLauncher.launch(
-            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
-        )
+        previewController.pause()
+        galleryOverlay = true
+        galleryOpen = true
     }
 
     fun closeAllDrawers() {
@@ -686,10 +707,22 @@ fun EditorShellScreen(
         }
     }
 
-    // Preload any existing image overlays on project load/change
-    LaunchedEffect(project?.imageOverlays) {
+    // A gallery dialog can close after the first redraw. Refresh once the new layer is ready.
+    val layerSources = remember(project?.imageOverlays) { project?.imageOverlays?.map { it.id to it.sourceUri } }
+    LaunchedEffect(layerSources) {
         project?.imageOverlays?.forEach { overlay ->
             if (overlay.video == null) resolvedOverlayCache.preload(overlay.sourceUri)
+        }
+    }
+    // Some devices redraw only the last GL stage while paused. Re-evaluate the complete
+    // composition once after an image edit, never for intermediate pointer samples.
+    var renderedImages by remember(projectId) { mutableStateOf(project?.imageOverlays) }
+    LaunchedEffect(project?.imageOverlays) {
+        val previous = renderedImages
+        renderedImages = project?.imageOverlays
+        if (previous != null && previous != project?.imageOverlays && !previewController.isPlaying.value) {
+            withFrameNanos { }
+            previewController.seekToUs(previewController.currentPositionUs.value)
         }
     }
 
@@ -753,11 +786,11 @@ fun EditorShellScreen(
         previewEdge = budget.edge
     }
     val scrubFrames = remember(project, previewFiles, budget.cacheMb) { ScrubCache(budget.cacheMb, project) }
-    val canBridge = budget.allowBackgroundWork && foreground && !showExportSheet && uiState.streamingLyricCues.isEmpty() &&
+    val canBridge = !galleryOpen && budget.allowBackgroundWork && foreground && !showExportSheet && uiState.streamingLyricCues.isEmpty() &&
         cutDraft == null && !showTextEditorDrawer && !showAdjustDrawer && !showEffectsDrawer && liveVideoTransformPreview == null
     val latestPreviewFiles = rememberUpdatedState(previewFiles)
-    LaunchedEffect(sources.map { it.sourceUri }, showExportSheet, foreground, proxyFailed, budget.allowBackgroundWork) {
-        if (!foreground || showExportSheet || proxyFailed || !budget.allowBackgroundWork ||
+    LaunchedEffect(sources.map { it.sourceUri }, galleryOpen, showExportSheet, foreground, proxyFailed, budget.allowBackgroundWork) {
+        if (galleryOpen || !foreground || showExportSheet || proxyFailed || !budget.allowBackgroundWork ||
             quality == PreviewQuality.HIGH) return@LaunchedEffect
         val ready = previewFiles.filterKeys { uri -> sources.any { it.sourceUri == uri } }.toMutableMap()
         for (clip in sources) {
@@ -1035,6 +1068,17 @@ fun EditorShellScreen(
                 aspectRatio = currentRatio,
                 hasClips = hasClips,
                 previewController = previewController,
+                targets = CanvasTargets(project, displayedPositionUs, resolvedOverlayCache,
+                    !isPlaying && !showTextEditorDrawer && !isFullscreenPreview && studio == null &&
+                        curveDraft == null && cutDraft == null && !showAdjustDrawer && !showEffectsDrawer &&
+                        !showOpacityDrawer && !showLyricsDrawer && !showLyricStyleDrawer && !showVolumeDrawer,
+                    select = { if (it.text) viewModel.onSelectTextOverlay(it.id) else viewModel.onSelectImageOverlay(it.id) },
+                    duplicate = viewModel::duplicateCanvasLayer,
+                    delete = {
+                        selectedTextOverlay?.let { viewModel.onDeleteTextOverlay(it.id) }
+                        selectedImageOverlay?.let { viewModel.onDeleteImageOverlay(it.id) }
+                    },
+                ),
                 selectedActiveOverlay = activeOverlayForTransform.takeIf { curveDraft == null },
                 studio = studio,
                 selectedOverlayAspectRatio = activeOverlayAspectRatio,
@@ -1069,13 +1113,12 @@ fun EditorShellScreen(
                     if (isPlaying) previewController.pause()
                     liveOverlayPreview = updated
                     liveOverlayTransformHolder.setOverride(updated.copy(keys = emptyList()))
-                    previewController.refreshCurrentFrameThrottled()
+                    previewController.refreshCurrentFrameThrottled(if (budget.allowBackgroundWork) 32L else 48L)
                 },
                 onOverlayTransformCommit = { updated ->
+                    viewModel.onMotionEdit(displayedPositionUs, image = updated)
                     liveOverlayPreview = null
                     liveOverlayTransformHolder.setOverride(null)
-                    viewModel.onMotionEdit(displayedPositionUs, image = updated)
-                    previewController.refreshCurrentFrame()
                 },
                 onTextTransformChange = { updated ->
                     if (isPlaying) previewController.pause()
@@ -1702,6 +1745,7 @@ private fun EditorPreviewViewport(
     aspectRatio: AspectRatio,
     hasClips: Boolean,
     previewController: PreviewController,
+    targets: CanvasTargets,
     selectedActiveOverlay: ImageOverlay?,
     studio: StudioTab?,
     selectedOverlayAspectRatio: Float,
@@ -1766,10 +1810,30 @@ private fun EditorPreviewViewport(
                 val canvasWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
                 val canvasHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
 
-                if (selectedActiveOverlay != null) {
+                val boxes = if (targets.enabled) canvasBoxes(targets, textFonts, canvasWidthPx, canvasHeightPx) else emptyList()
+                val pick by rememberUpdatedState<(androidx.compose.ui.geometry.Offset) -> Unit>({ point ->
+                    val hit = boxes.lastOrNull { it.contains(point.x, point.y) }
+                    if (hit != null) targets.select(hit)
+                    else if (targets.enabled || (selectedActiveText == null && selectedActiveOverlay == null)) onTapFocusVideo()
+                })
+                if (studio == null && (selectedActiveText != null || selectedActiveOverlay != null)) {
+                    fun update(p: MotionKey, done: Boolean) {
+                        selectedActiveText?.let {
+                            val next = it.copy(xNorm = p.x, yNorm = p.y, scale = p.scale, rotationDegrees = p.rotation)
+                            if (done) onTextTransformCommit(next) else onTextTransformChange(next)
+                        }
+                        selectedActiveOverlay?.let {
+                            val next = it.copy(xNorm = p.x, yNorm = p.y, scale = p.scale, rotationDegrees = p.rotation)
+                            if (done) onOverlayTransformCommit(next) else onOverlayTransformChange(next)
+                        }
+                    }
+                    CanvasControls(selectedActiveText, selectedActiveOverlay, textFonts, selectedOverlayAspectRatio,
+                        canvasWidthPx, canvasHeightPx, boxes, targets, snapText,
+                        { update(it, false) }, { update(it, true) }, { pick(it) }, onTextDoubleTap)
+                } else if (selectedActiveOverlay != null) {
                     val latestOverlay by rememberUpdatedState(selectedActiveOverlay)
                     val latestOnChange by rememberUpdatedState(onOverlayTransformChange)
-                    val latestOnCommit by rememberUpdatedState(onOverlayTransformCommit)
+
 
                     val boxWidthPx = canvasWidthPx * selectedActiveOverlay.scale.coerceIn(
                         TimelineOperations.MIN_OVERLAY_SCALE,
@@ -1789,7 +1853,7 @@ private fun EditorPreviewViewport(
                                 awaitEachGesture {
                                     awaitFirstDown(requireUnconsumed = false)
                                     var current = latestOverlay
-                                    var mutated = false
+
                                     do {
                                         val event = awaitPointerEvent()
                                         val pressed = event.changes.any { it.pressed }
@@ -1798,35 +1862,19 @@ private fun EditorPreviewViewport(
                                             val zoom = event.calculateZoom()
                                             val rotation = event.calculateRotation()
                                             if (pan.x != 0f || pan.y != 0f || zoom != 1f || rotation != 0f) {
-                                                mutated = true
-                                                if (studio != null) {
-                                                    if (studio == StudioTab.Mask && current.style.mask != com.yourorg.appname.core.model.MaskShape.NONE) {
-                                                        val fx = current.style.drag(pan.x, pan.y, boxWidthPx, boxHeightPx, current.rotationDegrees)
-                                                        current = current.copy(style = fx.copy(
-                                                            size = (fx.size * zoom).coerceIn(.05f, 2f),
-                                                            angle = (fx.angle + rotation + 540f) % 360f - 180f,
-                                                        ))
-                                                        latestOnChange(current)
-                                                    }
-                                                } else {
-                                                    current = current.copy(
-                                                        xNorm = (current.xNorm + pan.x / canvasWidthPx).coerceIn(0f, 1f),
-                                                        yNorm = (current.yNorm + pan.y / canvasHeightPx).coerceIn(0f, 1f),
-                                                        scale = (current.scale * zoom).coerceIn(
-                                                            TimelineOperations.MIN_OVERLAY_SCALE,
-                                                            TimelineOperations.MAX_OVERLAY_SCALE,
-                                                        ),
-                                                        rotationDegrees = current.rotationDegrees + rotation,
-                                                    )
+                                                if (studio == StudioTab.Mask && current.style.mask != com.yourorg.appname.core.model.MaskShape.NONE) {
+                                                    val fx = current.style.drag(pan.x, pan.y, boxWidthPx, boxHeightPx, current.rotationDegrees)
+                                                    current = current.copy(style = fx.copy(
+                                                        size = (fx.size * zoom).coerceIn(.05f, 2f),
+                                                        angle = (fx.angle + rotation + 540f) % 360f - 180f,
+                                                    ))
                                                     latestOnChange(current)
                                                 }
                                                 event.changes.forEach { it.consume() }
                                             }
                                         }
                                     } while (pressed)
-                                    if (mutated && studio == null) {
-                                        latestOnCommit(current)
-                                    }
+
                                 }
                             },
                     ) {
@@ -1859,110 +1907,11 @@ private fun EditorPreviewViewport(
                             }
                         }
                     }
-                } else if (selectedActiveText != null) {
-                    val latestText by rememberUpdatedState(selectedActiveText)
-                    val latestOnTextChange by rememberUpdatedState(onTextTransformChange)
-                    val latestOnTextCommit by rememberUpdatedState(onTextTransformCommit)
-                    val latestOnDoubleTap by rememberUpdatedState(onTextDoubleTap)
 
-                    var guideX by remember { mutableStateOf(false) }
-                    var guideY by remember { mutableStateOf(false) }
-                    val bounds = remember(selectedActiveText.copy(xNorm = 0f, yNorm = 0f, scale = 1f, rotationDegrees = 0f), textFonts) {
-                        textBounds(selectedActiveText, textFonts)
-                    }
-                    val factor = canvasWidthPx / 720f * selectedActiveText.scale
-                    val boxWidthPx = (bounds.width * factor).coerceAtLeast(1f)
-                    val boxHeightPx = (bounds.height * factor).coerceAtLeast(1f)
-                    val radians = Math.toRadians(selectedActiveText.rotationDegrees.toDouble())
-                    val centerXPx = selectedActiveText.xNorm * canvasWidthPx + bounds.offset * factor * kotlin.math.cos(radians).toFloat()
-                    val centerYPx = selectedActiveText.yNorm * canvasHeightPx + bounds.offset * factor * kotlin.math.sin(radians).toFloat()
-                    val boxWidthDp = with(density) { boxWidthPx.toDp() }
-                    val boxHeightDp = with(density) { boxHeightPx.toDp() }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .pointerInput(selectedActiveText.id) {
-                                detectTapGestures(onDoubleTap = { latestOnDoubleTap() })
-                            }
-                            .pointerInput(selectedActiveText.id, canvasWidthPx, canvasHeightPx, snapText) {
-                                val radius = if (snapText) 6.dp.toPx() else 0f
-                                awaitEachGesture {
-                                    awaitFirstDown(requireUnconsumed = false)
-                                    var current = latestText
-                                    var rawX = current.xNorm
-                                    var rawY = current.yNorm
-                                    var rawAngle = current.rotationDegrees
-                                    var mutated = false
-                                    do {
-                                        val event = awaitPointerEvent()
-                                        val pressed = event.changes.any { it.pressed }
-                                        if (pressed) {
-                                            val pan = event.calculatePan()
-                                            val zoom = event.calculateZoom()
-                                            val rotation = event.calculateRotation()
-                                            if (pan.x != 0f || pan.y != 0f || zoom != 1f || rotation != 0f) {
-                                                mutated = true
-                                                rawX = (rawX + pan.x / canvasWidthPx).coerceIn(0f, 1f)
-                                                rawY = (rawY + pan.y / canvasHeightPx).coerceIn(0f, 1f)
-                                                rawAngle = TimelineOperations.normalizeRotationDegrees(rawAngle + rotation)
-                                                val x = snapTextAxis(rawX, radius / canvasWidthPx, guideX)
-                                                val y = snapTextAxis(rawY, radius / canvasHeightPx, guideY)
-                                                if (snapText && ((!guideX && x == .5f && current.xNorm != .5f) ||
-                                                        (!guideY && y == .5f && current.yNorm != .5f))) {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                }
-                                                guideX = snapText && x == .5f
-                                                guideY = snapText && y == .5f
-                                                val nearest = (rawAngle / 45f).roundToInt() * 45f
-                                                current = current.copy(
-                                                    xNorm = x,
-                                                    yNorm = y,
-                                                    scale = (current.scale * zoom).coerceIn(
-                                                        TimelineOperations.MIN_OVERLAY_SCALE,
-                                                        TimelineOperations.MAX_OVERLAY_SCALE,
-                                                    ),
-                                                    rotationDegrees = if (snapText && rotation != 0f && abs(rawAngle - nearest) <= 3f)
-                                                        nearest else if (rotation == 0f) current.rotationDegrees else rawAngle,
-                                                )
-                                                latestOnTextChange(current)
-                                                event.changes.forEach { it.consume() }
-                                            }
-                                        }
-                                    } while (pressed)
-                                    guideX = false
-                                    guideY = false
-                                    if (mutated) {
-                                        latestOnTextCommit(current)
-                                    }
-                                }
-                            },
-                    ) {
-                        if (guideX) Box(Modifier.align(Alignment.Center).width(1.dp).fillMaxHeight().background(EditorAccent))
-                        if (guideY) Box(Modifier.align(Alignment.Center).height(1.dp).fillMaxWidth().background(EditorAccent))
-                        Box(
-                            modifier = Modifier
-                                .offset {
-                                    IntOffset(
-                                        x = (centerXPx - boxWidthPx / 2f).roundToInt(),
-                                        y = (centerYPx - boxHeightPx / 2f).roundToInt(),
-                                    )
-                                }
-                                .size(width = boxWidthDp, height = boxHeightDp)
-                                .graphicsLayer {
-                                    rotationZ = selectedActiveText.rotationDegrees
-                                }
-                                .border(
-                                    width = 1.5.dp,
-                                    color = EditorAccent,
-                                    shape = RoundedCornerShape(6.dp),
-                                ),
-                        )
-                    }
                 } else {
                     // Tap-to-focus video + direct 1-finger pan / 2-finger pinch-to-zoom & twist
                     val latestClip by rememberUpdatedState(selectedActiveVideoClip)
-                    val latestOnTapFocus by rememberUpdatedState(onTapFocusVideo)
+
                     val latestOnVideoChange by rememberUpdatedState(onVideoTransformChange)
                     val latestOnVideoCommit by rememberUpdatedState(onVideoTransformCommit)
 
@@ -1975,7 +1924,7 @@ private fun EditorPreviewViewport(
                         modifier = Modifier
                             .fillMaxSize()
                             .pointerInput(selectedActiveVideoClip?.id) {
-                                detectTapGestures(onTap = { latestOnTapFocus() })
+                                detectTapGestures(onTap = { pick(it) })
                             }
                             .then(
                                 if (selectedActiveVideoClip != null) {
