@@ -121,9 +121,14 @@ object TimelineSnapEngine {
         rawUs: Long,
         anchors: List<SnapAnchor>,
         thresholdUs: Long,
+        held: SnapAnchor? = null,
     ): SnapResult {
         if (anchors.isEmpty() || thresholdUs <= 0L) {
             return SnapResult(rawUs, null)
+        }
+        // Release slightly farther out than acquisition to avoid flicker near a cut.
+        if (held != null && held in anchors && abs(held.timestampUs - rawUs) <= thresholdUs * 5 / 4) {
+            return SnapResult(held.timestampUs, held)
         }
         var bestAnchor: SnapAnchor? = null
         var bestDist = Long.MAX_VALUE

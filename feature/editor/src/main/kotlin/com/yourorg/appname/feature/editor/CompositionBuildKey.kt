@@ -40,6 +40,8 @@ data class CompositionBuildKey(
                     trimStartUs = audio.trimStartUs,
                     trimEndUs = audio.trimEndUs,
                     volume = audio.volume,
+                    fadeInUs = audio.fadeInUs,
+                    fadeOutUs = audio.fadeOutUs,
                 )
             },
         )
@@ -63,4 +65,6 @@ data class AudioBuildKey(
     val trimStartUs: Long,
     val trimEndUs: Long,
     val volume: Float,
+    val fadeInUs: Long,
+    val fadeOutUs: Long,
 )

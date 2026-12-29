@@ -8,7 +8,6 @@ import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -180,13 +179,13 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val EditorCanvas = Color(0xFF000000)
-private val EditorDockBg = Color(0xFF121923)
-private val EditorSurface = Color(0xFF1C2634)
-private val EditorBorder = Color(0xFF303C50)
+private val EditorDockBg = Color(0xFF171719)
+private val EditorSurface = Color(0xFF242426)
+private val EditorBorder = Color(0xFF373739)
 private val EditorAccent = Color(0xFF00D1FF)
 private val EditorOnAccent = Color(0xFF061318)
 private val EditorTextPrimary = Color(0xFFF4F4F7)
-private val EditorTextMuted = Color(0xFFBCC8DA)
+private val EditorTextMuted = Color(0xFFC7C7CA)
 private val EditorTextDisabled = Color(0xFF686A78)
 private val EditorDanger = Color(0xFFFF5C5C)
 
@@ -1382,6 +1381,8 @@ fun EditorShellScreen(
                         onClearSelection = viewModel::onClearSelection,
                         onTrimClip = viewModel::onTrimClip,
                         onMoveAudioClip = viewModel::onMoveAudioClip,
+                        onReorderVideo = viewModel::onReorderVideo,
+                        onAudioFades = viewModel::onAudioFades,
                         onTrimAudioClip = viewModel::onTrimAudioClip,
                         onMoveImageOverlay = viewModel::onMoveImageOverlay,
                         onTrimImageOverlay = viewModel::onTrimImageOverlay,
@@ -1543,7 +1544,7 @@ private fun EditorTopBar(
         modifier = Modifier
             .fillMaxWidth()
             .height(48.dp)
-            .background(Brush.verticalGradient(listOf(EditorDockBg, EditorCanvas)))
+            .background(EditorCanvas)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1587,11 +1588,10 @@ private fun EditorTopBar(
 
         Surface(
             modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(6.dp))
                 .clickable(role = Role.Button, onClickLabel = "Change resolution", onClick = onToggleResolution),
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(6.dp),
             color = EditorSurface,
-            border = BorderStroke(1.dp, EditorBorder),
         ) {
             Text(
                 text = exportPreset.label,
@@ -1607,15 +1607,14 @@ private fun EditorTopBar(
 
         Surface(
             modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(6.dp))
                 .clickable(role = Role.Button, onClick = onExportClick),
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(6.dp),
             color = Color.Transparent,
         ) {
             Row(
                 modifier = Modifier
-                    .background(Brush.horizontalGradient(listOf(Color(0xFF5CE5FF), EditorAccent)),
-                        alpha = if (hasClips) 1f else 0.45f)
+                    .background(EditorAccent.copy(alpha = if (hasClips) 1f else 0.45f))
                     .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1676,7 +1675,6 @@ private fun EditorPreviewViewport(
             modifier = Modifier
                 .aspectRatio(ratioValue, matchHeightConstraintsFirst = ratioValue < 1f)
                 .background(Color(0xFF0A0A0D))
-                .border(1.dp, EditorBorder)
                 .then(
                     if (!hasClips) Modifier.clickable(
                         onClickLabel = "Choose videos", role = Role.Button, onClick = onEmptyTap,
@@ -2070,7 +2068,7 @@ private fun EditorTransportBar(
         modifier = Modifier
             .fillMaxWidth()
             .height(44.dp)
-            .background(Brush.verticalGradient(listOf(EditorCanvas, EditorDockBg)))
+            .background(EditorCanvas)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2094,9 +2092,9 @@ private fun EditorTransportBar(
         val interaction = remember { MutableInteractionSource() }
         val pressed by interaction.collectIsPressedAsState()
         val scale by animateFloatAsState(if (pressed) 0.9f else 1f, tween(100), label = "Play press")
-        val playFill by animateColorAsState(
+        val playTint by animateColorAsState(
             when {
-                !hasClips -> EditorSurface
+                !hasClips -> EditorTextDisabled
                 isPlaying -> EditorAccent
                 else -> EditorTextPrimary
             }, tween(150), label = "Playback state",
@@ -2105,12 +2103,10 @@ private fun EditorTransportBar(
             Icon(
                 imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                 contentDescription = if (isPlaying) "Pause" else "Play",
-                tint = if (hasClips) EditorOnAccent else EditorTextDisabled,
+                tint = playTint,
                 modifier = Modifier.size(42.dp)
                     .graphicsLayer { scaleX = scale; scaleY = scale }
-                    .background(playFill.copy(alpha = 0.14f), CircleShape)
-                    .padding(4.dp)
-                    .background(playFill, CircleShape).padding(5.dp),
+                    .padding(6.dp),
             )
         }
 
@@ -2162,8 +2158,6 @@ private fun EditorTransportBar(
                     contentDescription = if (isFullscreen) "Exit fullscreen" else "Fullscreen preview",
                     tint = if (isFullscreen) EditorAccent else if (hasClips) EditorTextPrimary else EditorTextDisabled,
                     modifier = Modifier.size(32.dp)
-                        .background(if (isFullscreen) EditorAccent.copy(alpha = 0.14f) else EditorSurface,
-                            RoundedCornerShape(10.dp))
                         .padding(5.dp),
                 )
             }
@@ -2382,7 +2376,6 @@ private fun EditorToolDock(
                     DockToolItem(
                         icon = Icons.Rounded.Translate,
                         label = "Translate",
-                        tint = EditorAccent,
                         onClick = onTranslateLyricsClick,
                     )
                     DockToolItem(
@@ -2394,14 +2387,13 @@ private fun EditorToolDock(
 
                 BottomToolbarMode.ROOT -> {
                     DockToolItem(icon = Icons.Rounded.ContentCut, label = "Edit", onClick = onEditClick)
-                    DockToolItem(Icons.Rounded.MusicNote, "Audio", onAudioMenuClick, Color(0xFF63E3BD))
-                    DockToolItem(Icons.Rounded.TextFields, "Text", onTextMenuClick, Color(0xFFFFBE78))
-                    DockToolItem(Icons.Rounded.Image, "Overlay", onOverlayClick, Color(0xFFB8ABFF))
+                    DockToolItem(Icons.Rounded.MusicNote, "Audio", onAudioMenuClick)
+                    DockToolItem(Icons.Rounded.TextFields, "Text", onTextMenuClick)
+                    DockToolItem(Icons.Rounded.Image, "Overlay", onOverlayClick)
                     DockToolItem(icon = Icons.Rounded.AutoAwesome, label = "Effects", onClick = onEffectsClick)
                     DockToolItem(
                         icon = Icons.Rounded.AspectRatio,
                         label = "${aspectRatio.widthRatio}:${aspectRatio.heightRatio}",
-                        tint = EditorAccent,
                         onClick = onRatioClick,
                     )
                     DockToolItem(icon = Icons.Rounded.Tune, label = "Adjust", onClick = onAdjustClick)
@@ -2427,8 +2419,6 @@ private fun DockToolItem(
         modifier = Modifier
             .width(64.dp)
             .fillMaxHeight()
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (pressed) EditorAccent.copy(alpha = .12f) else Color.Transparent)
             .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()

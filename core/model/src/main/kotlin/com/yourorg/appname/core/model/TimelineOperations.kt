@@ -23,6 +23,50 @@ object TimelineOperations {
     fun appendClip(project: Project, clip: VideoClip): Project =
         project.copy(videoClips = project.videoClips + clip)
 
+    fun reorderVideo(project: Project, id: String, to: Int, linked: Boolean): Project {
+        val clips = project.videoClips.toMutableList()
+        val from = clips.indexOfFirst { it.id == id }
+        if (from < 0 || to !in clips.indices || from == to) return project
+        clips.add(to, clips.removeAt(from))
+        val result = project.copy(videoClips = clips)
+        if (!linked) return result
+
+        // Only move layers contained in one shot. Music spanning cuts stays on the project clock.
+        var cursor = 0L
+        val starts = clips.associate { clip ->
+            val start = cursor
+            cursor += clip.trimmedDurationUs
+            clip.id to start
+        }
+        fun shift(start: Long, end: Long): Long {
+            var left = 0L
+            for (clip in project.videoClips) {
+                val right = left + clip.trimmedDurationUs
+                if (start >= left && end <= right) return starts.getValue(clip.id) - left
+                left = right
+            }
+            return 0L
+        }
+        return result.copy(
+            audioClips = project.audioClips.map {
+                it.copy(timelineStartUs = it.timelineStartUs + shift(it.timelineStartUs, it.timelineEndUs))
+            },
+            imageOverlays = project.imageOverlays.map {
+                val delta = shift(it.startUs, it.endUs)
+                it.copy(startUs = it.startUs + delta, endUs = it.endUs + delta)
+            },
+            textOverlays = project.textOverlays.map {
+                val delta = shift(it.startUs, it.endUs)
+                it.copy(startUs = it.startUs + delta, endUs = it.endUs + delta)
+            },
+            lyricCues = project.lyricCues.map { cue ->
+                val delta = shift(cue.startUs, cue.endUs)
+                cue.copy(startUs = cue.startUs + delta, endUs = cue.endUs + delta,
+                    words = cue.words.map { it.copy(startUs = it.startUs + delta, endUs = it.endUs + delta) })
+            }.sortedBy { it.startUs },
+        )
+    }
+
     fun trimClip(
         project: Project,
         clipId: String,
@@ -376,20 +420,25 @@ object TimelineOperations {
             val movedEnd = newTrimEndUs != clip.trimEndUs
             if (movedStart && !movedEnd) {
                 val end = clip.trimEndUs.coerceIn(MIN_CLIP_DURATION_US, sourceDurationUs)
-                newTrimStartUs.coerceIn(0L, end - MIN_CLIP_DURATION_US) to end
+                val earliest = (clip.trimStartUs - clip.timelineStartUs).coerceAtLeast(0L)
+                newTrimStartUs.coerceIn(earliest, end - MIN_CLIP_DURATION_US) to end
             } else {
                 val start = newTrimStartUs.coerceIn(0L, sourceDurationUs - MIN_CLIP_DURATION_US)
                 start to newTrimEndUs.coerceIn(start + MIN_CLIP_DURATION_US, sourceDurationUs)
             }
         }
-        val newEndTimelineUs = clip.timelineStartUs + (clampedEnd - clampedStart)
+        val newStartTimelineUs = if (newTrimEndUs == clip.trimEndUs) {
+            clip.timelineStartUs + (clampedStart - clip.trimStartUs)
+        } else clip.timelineStartUs
+        val newEndTimelineUs = newStartTimelineUs + (clampedEnd - clampedStart)
         val newLane = findLowestFreeAudioLane(
             existing = project.audioClips,
-            startUs = clip.timelineStartUs,
+            startUs = newStartTimelineUs,
             endUs = newEndTimelineUs,
             excludeClipId = clipId,
         )
         val updated = clip.copy(
+            timelineStartUs = newStartTimelineUs,
             trimStartUs = clampedStart,
             trimEndUs = clampedEnd,
             laneIndex = newLane,

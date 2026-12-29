@@ -7,7 +7,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Slider
 import androidx.compose.runtime.LaunchedEffect
@@ -46,13 +45,13 @@ import androidx.compose.ui.unit.sp
 
 /** Shared matte-dark CapCut bottom-sheet chrome colors. */
 internal object CapCutSheetColors {
-    val Background = Color(0xFF101722)
-    val Surface = Color(0xFF192230)
-    val Border = Color(0xFF283346)
+    val Background = Color(0xFF171719)
+    val Surface = Color(0xFF242426)
+    val Border = Color(0xFF373739)
     val Accent = Color(0xFF00D1FF)
     val OnAccent = Color(0xFF061318)
     val TextPrimary = Color(0xFFF4F4F7)
-    val TextMuted = Color(0xFFA5B3CA)
+    val TextMuted = Color(0xFFB7B7BB)
     val Danger = Color(0xFFFF5C5C)
 }
 
@@ -76,7 +75,6 @@ fun CapCutToolSheet(
                 translationY = (1f - entry.value) * 12.dp.toPx()
                 alpha = 0.65f + 0.35f * entry.value
             }
-            .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
             .fillMaxWidth()
             .background(CapCutSheetColors.Background)
             .navigationBarsPadding()
@@ -89,7 +87,6 @@ fun CapCutToolSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
-                .background(CapCutSheetColors.Surface.copy(alpha = 0.6f))
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -147,7 +144,7 @@ private fun SheetDone(onDone: () -> Unit, tint: Color) {
             Icons.Rounded.Check,
             contentDescription = "Done",
             tint = tint,
-            modifier = Modifier.size(34.dp).background(tint.copy(alpha = 0.14f), CircleShape).padding(6.dp),
+            modifier = Modifier.size(34.dp).padding(6.dp),
         )
     }
 }
@@ -181,14 +178,13 @@ internal fun ToolSlider(
         interactionSource = interactions,
         thumb = {
             Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-                Box(Modifier.size(24.dp).background(CapCutSheetColors.Accent.copy(alpha = 0.18f), CircleShape))
                 Box(Modifier.size(diameter).background(Color.White, CircleShape))
             }
         },
         track = {
             val span = valueRange.endInclusive - valueRange.start
             val fraction = if (span > 0f) ((value - valueRange.start) / span).coerceIn(0f, 1f) else 0f
-            Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(Color(0xFF43536A))) {
+            Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(Color(0xFF515155))) {
                 Box(Modifier.fillMaxWidth(fraction).height(5.dp).background(CapCutSheetColors.Accent))
             }
         },

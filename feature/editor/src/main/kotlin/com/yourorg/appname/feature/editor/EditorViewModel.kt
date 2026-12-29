@@ -324,6 +324,20 @@ class EditorViewModel(
         applyEdit(deleted, selection = TimelineSelection.None)
     }
 
+    fun onReorderVideo(id: String, target: Int) {
+        val project = _uiState.value.project ?: return
+        val result = TimelineOperations.reorderVideo(project, id, target, _uiState.value.isTrackLinkEnabled)
+        if (result != project) applyEdit(result, selection = TimelineSelection.VideoClipSelection(id))
+    }
+
+    fun onAudioFades(id: String, fadeIn: Long, fadeOut: Long) {
+        val project = _uiState.value.project ?: return
+        val result = project.copy(audioClips = project.audioClips.map {
+            if (it.id != id) it else it.copy(fadeInUs = fadeIn, fadeOutUs = fadeOut)
+        })
+        if (result != project) applyEdit(result, selection = TimelineSelection.AudioClipSelection(id))
+    }
+
     fun onTrimClip(
         clipId: String,
         newTrimStartUs: Long,

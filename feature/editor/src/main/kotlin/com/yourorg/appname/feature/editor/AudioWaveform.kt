@@ -71,8 +71,8 @@ internal fun audioWaveform(
     if (data.isEmpty() || duration <= 0) return Modifier
     return remember(data, origin, end, duration, muted) {
         Modifier.drawBehind {
-            val step = 2.dp.toPx()
-            val mid = size.height - 6.dp.toPx()
+            val step = 2.5.dp.toPx()
+            val mid = size.height - 7.dp.toPx()
             val ink = Color(0xff60ebc3).copy(alpha = if (muted) .25f else .9f)
             val pxPerUs = size.width / duration
             for ((start, peaks) in data) {
@@ -91,8 +91,8 @@ internal fun audioWaveform(
                         (start + i * 10_000L - t)*pxPerUs < step)
                     // Preserve short attacks while distinguishing sustained sound from gaps.
                     val strength = .35f * peak + .65f * sqrt(energy / (i-first))
-                    val h = strength * 4.dp.toPx()
-                    drawLine(ink, Offset(x,mid-h), Offset(x,mid+h), 1.35.dp.toPx(), StrokeCap.Round)
+                    val h = strength * 5.dp.toPx()
+                    drawLine(ink, Offset(x, mid - h), Offset(x, mid + h), 1.5.dp.toPx(), StrokeCap.Round)
                 }
             }
         }

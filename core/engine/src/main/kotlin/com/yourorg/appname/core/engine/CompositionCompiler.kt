@@ -235,7 +235,20 @@ class CompositionCompiler {
             .setClippingConfiguration(clipping)
             .build()
 
-        val audioProcessors = buildVolumeProcessors(clip.volume)
+        val (fadeIn, fadeOut) = clip.fadesFor(effectiveDurationUs)
+        val audioProcessors = if (fadeIn == 0L && fadeOut == 0L) {
+            buildVolumeProcessors(clip.volume)
+        } else {
+            val volume = clip.volume.coerceIn(0f, 2f)
+            val gains = DefaultGainProvider.Builder(volume)
+            if (fadeIn > 0) gains.addFadeAt(0L, fadeIn) { frame, length ->
+                volume * DefaultGainProvider.FADE_IN_LINEAR.getGainFactorAt(frame, length)
+            }
+            if (fadeOut > 0) gains.addFadeAt(effectiveDurationUs - fadeOut, fadeOut) { frame, length ->
+                volume * DefaultGainProvider.FADE_OUT_LINEAR.getGainFactorAt(frame, length)
+            }
+            listOf(GainProcessor(gains.build()))
+        }
         val editedAudioItem = EditedMediaItem.Builder(mediaItem)
             .setDurationUs(clip.sourceDurationUs.coerceAtLeast(1L))
             .setRemoveVideo(true)

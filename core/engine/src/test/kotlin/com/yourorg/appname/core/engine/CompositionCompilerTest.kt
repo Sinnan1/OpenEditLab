@@ -28,6 +28,19 @@ class CompositionCompilerTest {
 
     private val compiler = CompositionCompiler()
 
+    @Test
+    fun fadesAtUnityVolumeStillInstallAudioProcessor() {
+        val sound = AudioClip("fade", "file:///fade.wav", 9_000_000L,
+            timelineStartUs = 500_000L, fadeInUs = 500_000L, fadeOutUs = 3_000_000L)
+        val composition = compiler.compile(project(
+            clips = listOf(clip("video", hasAudio = false)),
+            audioClips = listOf(sound),
+        ))!!
+        val item = composition.sequences.last().editedMediaItems.last()
+        assertEquals(1_500_000L, item.mediaItem.clippingConfiguration.endPositionUs)
+        assertTrue(item.effects.audioProcessors.single() is GainProcessor)
+    }
+
     private fun project(
         clips: List<VideoClip>,
         aspectRatio: AspectRatio = AspectRatio.PORTRAIT_9_16,

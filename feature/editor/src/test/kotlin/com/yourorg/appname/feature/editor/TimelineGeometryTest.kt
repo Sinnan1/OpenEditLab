@@ -9,6 +9,77 @@ import org.junit.Test
 
 class TimelineGeometryTest {
     @Test
+    fun edgeScrollAcceleratesNearEdgesAndStopsOnCancellation() {
+        assertEquals(0f, edgeSpeed(200f, 400, 1f), .001f)
+        assertEquals(-edgeSpeed(380f, 400, 1f), edgeSpeed(20f, 400, 1f), .001f)
+        assertTrue(edgeSpeed(399f, 400, 1f) > edgeSpeed(380f, 400, 1f))
+        val drag = TimelineDrag()
+        var applied = 0f
+        drag.begin { applied = it }
+        drag.move(8f)
+        drag.move(10f)
+        drag.blocked = true
+        drag.move(10f)
+        drag.stop()
+        drag.move(15f)
+        assertEquals(18f, applied, .001f)
+    }
+
+    @Test
+    fun reorderUsesNeighbourMidpointsAndRespectsTrackLink() {
+        val clips = listOf(clip("a"), clip("b", 2_000_000L), clip("c"))
+        val layouts = TimelineGeometry.computeClipLayouts(clips, 100f)
+        assertEquals(0, reorderTarget(layouts, 0, 99f))
+        assertEquals(1, reorderTarget(layouts, 0, 101f))
+        assertEquals(0, reorderTarget(layouts, 2, -900f))
+        val sound = AudioClip("s", "file:///s", 1_000_000L, timelineStartUs = 500_000L)
+        val bed = sound.copy(id = "bed", sourceDurationUs = 10_000_000L, trimEndUs = 10_000_000L)
+        val project = com.yourorg.appname.core.model.Project(id = "p", name = "p",
+            createdAtEpochMs = 0L, updatedAtEpochMs = 0L, videoClips = clips, audioClips = listOf(sound, bed))
+        val moved = TimelineOperations.reorderVideo(project, "a", 2, true)
+        assertEquals(listOf("b", "c", "a"), moved.videoClips.map { it.id })
+        assertEquals(7_500_000L, moved.audioClips.first().timelineStartUs)
+        assertEquals(bed, moved.audioClips.last())
+        assertEquals(project.audioClips, TimelineOperations.reorderVideo(project, "a", 2, false).audioClips)
+        assertEquals(project, TimelineOperations.reorderVideo(project, "missing", 0, true))
+    }
+
+    @Test
+    fun fadesClampAfterTrimAndInvalidatePlayback() {
+        val clip = AudioClip("a", "file:///a", 10_000_000L, fadeInUs = 3_000_000L, fadeOutUs = 500_000L)
+        assertEquals(1_000_000L to 500_000L, clip.fadesFor(2_000_000L))
+        val project = com.yourorg.appname.core.model.Project(id = "p", name = "p",
+            createdAtEpochMs = 0L, updatedAtEpochMs = 0L, audioClips = listOf(clip))
+        val changed = project.copy(audioClips = listOf(clip.copy(fadeOutUs = 0L)))
+        assertTrue(CompositionBuildKey.fromProject(project) != CompositionBuildKey.fromProject(changed))
+    }
+
+    @Test
+    fun magneticEdgeHoldsThroughSmallJitterButReleasesOnExit() {
+        val anchor = SnapAnchor(1000, SnapAnchorKind.VIDEO_CUT)
+        fun query(raw: Long) = TimelineSnapEngine.snapSingleEdge(raw, listOf(anchor), 100, anchor)
+        assertEquals(1000L, query(1110).snappedUs)
+        assertEquals(null, query(1126).anchor)
+    }
+
+    @Test
+    fun audioHandlesFollowVisibleEdgesAndKeepSourceInSync() {
+        val clip = AudioClip(id = "song", sourceUri = "file:///song", sourceDurationUs = 120_000_000L,
+            timelineStartUs = 2_000_000L, trimStartUs = 5_000_000L, trimEndUs = 120_000_000L)
+        fun drag(left: Boolean, delta: Long) =
+            TimelineGeometry.audioTrimEdgeUs(clip, left, delta, 10_000_000L) { it }
+        assertEquals(12_000_000L, drag(false, -1_000_000L))
+        assertEquals(clip.trimEndUs, drag(false, 0L))
+        assertEquals(3_000_000L, drag(true, -9_000_000L))
+        assertEquals(13_000_000L - TimelineOperations.MIN_CLIP_DURATION_US, drag(true, 20_000_000L))
+        val project = com.yourorg.appname.core.model.Project(id = "p", name = "p", createdAtEpochMs = 0L, updatedAtEpochMs = 0L, audioClips = listOf(clip))
+        val trimmed = TimelineOperations.trimAudioClip(project, clip.id, drag(true, 1_000_000L), clip.trimEndUs)
+            .audioClips.single()
+        assertEquals(3_000_000L, trimmed.timelineStartUs)
+        assertEquals(clip.timelineStartUs + clip.trimmedDurationUs, trimmed.timelineStartUs + trimmed.trimmedDurationUs)
+    }
+
+    @Test
     fun scrubPreviewSkipsRepeatedSnapPointsAndCoalescesFastSwipes() {
         assertTrue(TimelineGeometry.shouldPreviewScrub(null, 0, 0, false))
         assertTrue(!TimelineGeometry.shouldPreviewScrub(42, 42, 500, true))

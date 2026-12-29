@@ -30,6 +30,27 @@ data class TrimPreview(
  * Pure timeline coordinate and trim-clamping math (zero Android or Compose dependencies).
  */
 object TimelineGeometry {
+    // A long song's visible handle can be minutes before its actual source end.
+    fun audioTrimEdgeUs(
+        clip: AudioClip, left: Boolean, deltaUs: Long, boundUs: Long,
+        snap: (Long) -> Long,
+    ): Long {
+        val start = clip.timelineStartUs
+        val end = start + clip.trimmedDurationUs
+        val limit = if (boundUs > 0L) boundUs else Long.MAX_VALUE
+        val visibleEnd = minOf(end, limit)
+        val minimum = TimelineOperations.MIN_CLIP_DURATION_US
+        if (visibleEnd - start < minimum) return if (left) clip.trimStartUs else clip.trimEndUs
+        val origin = start - clip.trimStartUs
+        val lower = if (left) maxOf(0L, origin) else start + minimum
+        val upper = if (left) visibleEnd - minimum else minOf(limit, origin + clip.sourceDurationUs)
+        val edge = if (left) start else visibleEnd
+        val target = snap((edge + deltaUs).coerceIn(lower, upper)).coerceIn(lower, upper)
+        // Preserve the hidden tail when the user returns to the original edge.
+        if (!left && target == visibleEnd) return clip.trimEndUs
+        return target - origin
+    }
+
     internal fun shouldPreviewScrub(previousUs: Long?, nextUs: Long, elapsedMs: Long, precise: Boolean): Boolean {
         if (previousUs == null) return true
         val intervalMs = if (precise) 66L else 125L

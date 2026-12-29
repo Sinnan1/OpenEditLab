@@ -323,9 +323,17 @@ data class AudioClip(
     val laneIndex: Int = 0,
     val beatMarkersUs: List<Long> = emptyList(),
     val detectedBpm: Float? = null,
+    val fadeInUs: Long = 0L,
+    val fadeOutUs: Long = 0L,
 ) {
     val trimmedDurationUs: Long
         get() = (trimEndUs - trimStartUs).coerceAtLeast(0L)
+    // Keep the two ramps independently draggable after shortening the visible clip.
+    fun fadesFor(durationUs: Long): Pair<Long, Long> {
+        val limit = durationUs.coerceAtLeast(0L) / 2
+        return fadeInUs.coerceIn(0L, limit) to fadeOutUs.coerceIn(0L, limit)
+    }
+
 
     val timelineEndUs: Long
         get() = timelineStartUs + trimmedDurationUs
