@@ -71,6 +71,12 @@ internal fun edgeSpeed(x: Float, width: Int, density: Float): Float {
     return (if (x < width / 2f) -1 else 1) * 360f * density * depth * depth
 }
 
+internal fun reorderShift(index: Int, from: Int, to: Int, width: Float): Float = when {
+    index > from && index <= to -> -width
+    index < from && index >= to -> width
+    else -> 0f
+}
+
 internal fun reorderTarget(layouts: List<ClipLayout>, index: Int, travel: Float): Int {
     val source = layouts[index]
     val edge = source.leftPx + travel + if (travel > 0) source.widthPx else 0f

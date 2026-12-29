@@ -153,6 +153,7 @@ private data class VideoMove(val from: Int, val to: Int, val dx: Float)
 
 @Composable
 fun FilmstripTimeline(
+    scrollState: androidx.compose.foundation.ScrollState = rememberScrollState(),
     clips: List<VideoClip>,
     audioClips: List<AudioClip> = emptyList(),
     imageOverlays: List<ImageOverlay> = emptyList(),
@@ -210,7 +211,7 @@ fun FilmstripTimeline(
     val minLabelSpacingPx = remember(density) {
         with(density) { TimelineGeometry.DEFAULT_MIN_LABEL_SPACING_DP.dp.toPx() }
     }
-    val scrollState = rememberScrollState()
+
     val verticalScrollState = rememberScrollState()
 
     var pxPerSec by remember(densityValue) {
@@ -280,7 +281,9 @@ fun FilmstripTimeline(
             lyricCues = lyricCues,
         )
     }
-    val latestSnapProject by rememberUpdatedState(snapProjectSnapshot)
+    val dragTargets by rememberUpdatedState(remember(snapProjectSnapshot) {
+        TimelineSnapEngine.DragTargets(snapProjectSnapshot)
+    })
     val snapThresholdUs = remember(pxPerSec, densityValue) {
         TimelineSnapEngine.computeZoomAwareSnapThresholdUs(pxPerSec, densityValue)
     }
@@ -309,12 +312,8 @@ fun FilmstripTimeline(
             activeSnapAnchor = null
             return rawUs
         }
-        val anchors = if (excludePlayhead && excludeLayerId == null) scrubAnchors else TimelineSnapEngine.collectSnapAnchors(
-            project = latestSnapProject,
-            playheadUs = latestCurrentPositionUs,
-            excludePlayhead = excludePlayhead,
-            excludeLayerId = excludeLayerId,
-        )
+        val anchors = if (excludePlayhead && excludeLayerId == null) scrubAnchors else
+            dragTargets.get(excludeLayerId, if (excludePlayhead) null else latestCurrentPositionUs)
         return applySnapResult(TimelineSnapEngine.snapSingleEdge(
             rawUs, anchors, latestSnapThresholdUs,
             held = if (excludePlayhead) null else activeSnapAnchor,
@@ -330,14 +329,9 @@ fun FilmstripTimeline(
             activeSnapAnchor = null
             return rawStartUs.coerceAtLeast(0L)
         }
-        val anchors = TimelineSnapEngine.collectSnapAnchors(
-            project = latestSnapProject,
-            playheadUs = latestCurrentPositionUs,
-            excludePlayhead = false,
-            excludeLayerId = excludeLayerId,
-        )
+        val anchors = dragTargets.get(excludeLayerId, latestCurrentPositionUs)
         return applySnapResult(
-            TimelineSnapEngine.snapSpanMove(rawStartUs, durationUs, anchors, latestSnapThresholdUs),
+            TimelineSnapEngine.snapSpanMove(rawStartUs, durationUs, anchors, latestSnapThresholdUs, activeSnapAnchor),
         )
     }
 
@@ -638,13 +632,16 @@ fun FilmstripTimeline(
                                     cancel = { moving = null },
                                 )
                                 val isSelected = layout.clip.id == selectedClipId
-                                val originalClip = clips.firstOrNull { it.id == layout.clip.id } ?: layout.clip
-                                val leftDp = with(density) { layout.leftPx.toDp() }
+                                val originalClip = clips[index]
+                                val shift = moving?.let {
+                                    reorderShift(index, it.from, it.to, clipLayouts[it.from].widthPx)
+                                } ?: 0f
+                                val displayLeft = layout.leftPx + (lift?.dx ?: shift)
                                 val widthDp = with(density) { layout.widthPx.coerceAtLeast(24f).toDp() }
 
                                 FilmstripClipItem(
                                     window = window,
-                                    leftPx = layout.leftPx + (lift?.dx ?: 0f),
+                                    leftPx = displayLeft,
                                     playhead = if (isSelected && layout.clip.keys.isNotEmpty()) latestCurrentPositionUs - layout.startUs else 0L,
                                     clip = layout.clip,
                                     originalClip = originalClip,
@@ -722,7 +719,7 @@ fun FilmstripTimeline(
                                         latestOnScrubPosition(null)
                                     },
                                     modifier = Modifier
-                                        .offset(x = leftDp + with(density) { (lift?.dx ?: 0f).toDp() })
+                                        .offset { IntOffset(displayLeft.roundToInt(), 0) }
                                         .then(reorder)
                                         .width(widthDp)
                                         .height(VIDEO_TRACK_HEIGHT)
@@ -765,7 +762,7 @@ fun FilmstripTimeline(
                             }
                             moving?.let { move ->
                                 val target = clipLayouts.getOrNull(move.to) ?: return@let
-                                val x = target.leftPx + if (move.to > move.from) target.widthPx else 0f
+                                val x = target.leftPx + if (move.to > move.from) target.widthPx - clipLayouts[move.from].widthPx else 0f
                                 Box(Modifier.offset { IntOffset(x.roundToInt(), 0) }.width(3.dp)
                                     .fillMaxHeight().background(TimelineAccent).zIndex(5f))
                             }
@@ -1355,6 +1352,13 @@ fun FilmstripTimeline(
         // Overlay the ruler instead of resizing any track or displacing the playhead.
         val trim = activeTrim
         val drag = activeLayerDrag
+        val snapLabel = when (activeSnapAnchor?.kind) {
+            SnapAnchorKind.CTI -> "Playhead"
+            SnapAnchorKind.BEAT_MARKER -> "Beat"
+            SnapAnchorKind.VIDEO_CUT -> "Cut"
+            SnapAnchorKind.LAYER_EDGE -> "Edge"
+            null -> null
+        }
         val contextLabel = when {
             fading != null -> fading?.let { (if (it.incoming) "Fade in " else "Fade out ") + preciseDuration(it.value) }
             moving != null -> moving?.let { "Move to " + (it.to + 1) + " / " + clips.size }
@@ -1379,7 +1383,7 @@ fun FilmstripTimeline(
         }
         if (contextLabel != null) {
             Text(
-                text = contextLabel,
+                text = if (snapLabel != null && isInteractingWithItem) "$contextLabel · $snapLabel" else contextLabel,
                 color = if (isInteractingWithItem) Color.Black else TimelineAccent,
                 fontSize = 10.sp,
                 lineHeight = 14.sp,

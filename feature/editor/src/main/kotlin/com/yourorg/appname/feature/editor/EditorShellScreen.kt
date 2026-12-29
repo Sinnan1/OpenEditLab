@@ -113,6 +113,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -290,6 +291,7 @@ fun EditorShellScreen(
     val playbackError by previewController.playbackError.collectAsStateWithLifecycle()
     val exportState by exportManager.state.collectAsStateWithLifecycle()
 
+    val timelineScroll = androidx.compose.foundation.rememberScrollState()
     var scrubPositionUs by remember { mutableStateOf<Long?>(null) }
     var showAdjustDrawer by remember { mutableStateOf(false) }
     var showEffectsDrawer by remember { mutableStateOf(false) }
@@ -1190,8 +1192,15 @@ fun EditorShellScreen(
                     finishText()
                     finishCurve(true)
                     if (studio != null) finishStudio(true)
-                    if (buildFailed || playbackError != null) retryPreview++
-                    else previewController.togglePlayPause()
+                    coroutineScope.launch {
+                        // Wait for the fling's final seek before requesting playback.
+                        if (scrubPositionUs != null && timelineScroll.isScrollInProgress) {
+                            timelineScroll.stopScroll()
+                            snapshotFlow { scrubPositionUs }.first { it == null }
+                        }
+                        if (buildFailed || playbackError != null) retryPreview++
+                        else previewController.togglePlayPause()
+                    }
                 },
                 onUndo = { if (studio != null) finishStudio(false) else viewModel.onUndo() },
                 onRedo = { if (studio == null) viewModel.onRedo() },
@@ -1461,6 +1470,7 @@ fun EditorShellScreen(
                     val isVideoMuted = allVideoClips.isNotEmpty() && allVideoClips.all { it.volume <= 0.001f }
 
                     FilmstripTimeline(
+                        scrollState = timelineScroll,
                         onCut = { cutDraft = it },
                         onOpenStudio = ::openStudio,
                         clips = allVideoClips,

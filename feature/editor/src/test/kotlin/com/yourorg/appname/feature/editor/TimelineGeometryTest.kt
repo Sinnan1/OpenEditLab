@@ -8,6 +8,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TimelineGeometryTest {
+    @Test fun opensGapOnlyForCrossedClips() {
+        assertEquals(-200f, reorderShift(2, 0, 2, 200f), .001f)
+        assertEquals(100f, reorderShift(1, 2, 0, 100f), .001f)
+        assertEquals(0f, reorderShift(2, 0, 1, 100f), .001f)
+    }
+
+    @Test fun holdsTrailingSnapUntilReleaseAndRejectsImpossibleAlignment() {
+        val cut = SnapAnchor(500L, SnapAnchorKind.VIDEO_CUT)
+        val anchors = listOf(cut)
+        assertEquals(200L, TimelineSnapEngine.snapSpanMove(212, 300, anchors, 10, cut).snappedUs)
+        assertEquals(213L, TimelineSnapEngine.snapSpanMove(213, 300, anchors, 10, cut).snappedUs)
+        assertEquals(null, TimelineSnapEngine.snapSpanMove(0, 505, anchors, 10).anchor)
+    }
+
     @Test
     fun canvasUsesRotatedHitAreasAndSafeEdges() {
         val box = CanvasBox("a", true, 100f, 100f, 120f, 30f, 90f)

@@ -27,6 +27,19 @@ data class SnapResult(
  * Pure-Kotlin magnetic snapping engine (zero Android/Compose dependencies).
  */
 object TimelineSnapEngine {
+    internal class DragTargets(private val project: Project) {
+        private var excluded: String? = null
+        private var playhead: Long? = null
+        private var cached: List<SnapAnchor>? = null
+
+        fun get(id: String?, position: Long?): List<SnapAnchor> {
+            if (excluded == id && playhead == position) cached?.let { return it }
+            excluded = id
+            playhead = position
+            return collectSnapAnchors(project, position ?: 0L, position == null, id).also { cached = it }
+        }
+    }
+
     const val MIN_SNAP_THRESHOLD_US: Long = 25_000L
     const val MAX_SNAP_THRESHOLD_US: Long = 250_000L
     const val DEFAULT_SNAP_THRESHOLD_DP: Float = 10f
@@ -161,6 +174,7 @@ object TimelineSnapEngine {
         durationUs: Long,
         anchors: List<SnapAnchor>,
         thresholdUs: Long,
+        held: SnapAnchor? = null,
     ): SnapResult {
         val safeRawStart = rawStartUs.coerceAtLeast(0L)
         val safeDuration = durationUs.coerceAtLeast(0L)
@@ -168,12 +182,18 @@ object TimelineSnapEngine {
             return SnapResult(safeRawStart, null)
         }
 
+        if (held != null && held in anchors) {
+            val trailingStart = held.timestampUs - safeDuration
+            val nearest = if (trailingStart >= 0 && abs(trailingStart - safeRawStart) <
+                abs(held.timestampUs - safeRawStart)) trailingStart else held.timestampUs
+            if (abs(nearest - safeRawStart) <= thresholdUs * 5 / 4) return SnapResult(nearest, held)
+        }
         val leadingSnap = snapSingleEdge(safeRawStart, anchors, thresholdUs)
         val rawEnd = safeRawStart + safeDuration
         val trailingSnap = snapSingleEdge(rawEnd, anchors, thresholdUs)
 
         val leadAnchor = leadingSnap.anchor
-        val trailAnchor = trailingSnap.anchor
+        val trailAnchor = trailingSnap.anchor?.takeIf { it.timestampUs >= safeDuration }
 
         return when {
             leadAnchor == null && trailAnchor == null -> SnapResult(safeRawStart, null)
