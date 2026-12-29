@@ -148,6 +148,21 @@ class TimelineOperationsTest {
     )
 
     @Test
+    fun transitionsAreBoundedAndLeaveTimelineIntact() {
+        val source = baseProject().copy(videoClips = listOf(clip("a"), clip("b", 300_000L), clip("c")))
+        val edited = TimelineOperations.setTransition(source, "a", CutStyle.FLASH, 900_000L, true)
+        assertEquals(source.totalDurationUs, edited.totalDurationUs)
+        val cuts = edited.transitionWindows()
+        assertEquals(listOf(2_000_000L, 2_300_000L), cuts.map { it.centerUs })
+        assertEquals(150_000L, cuts.first().halfUs)
+        assertEquals(1f, cuts.first().strength(2_000_000L), .001f)
+        assertEquals(0f, cuts.first().strength(2_150_000L), .001f)
+        assertNull(edited.videoClips.last().outTransition)
+        assertEquals(source, TimelineOperations.setTransition(edited, "b", null, 0L, true))
+        assertEquals(source, TimelineOperations.setTransition(source, "c", CutStyle.FLASH, 400_000L, false))
+    }
+
+    @Test
     fun appendAndCalculateTotalDurationAndStartPositions() {
         val c1 = clip("c1", sourceDurationUs = 3_000_000L, trimStartUs = 500_000L, trimEndUs = 2_500_000L)
         val c2 = clip("c2", sourceDurationUs = 1_500_000L)

@@ -29,6 +29,7 @@ data class CompositionBuildKey(
                     trimEndUs = clip.trimEndUs,
                     hasAudio = clip.hasAudio,
                     volume = clip.volume,
+                    transition = clip.outTransition,
                     effectIds = clip.effects.map { it.effectId },
                 )
             },
@@ -56,6 +57,7 @@ data class ClipBuildKey(
     val hasAudio: Boolean,
     val volume: Float,
     val effectIds: List<String>,
+    val transition: com.yourorg.appname.core.model.TransitionNode? = null,
 )
 
 data class AudioBuildKey(

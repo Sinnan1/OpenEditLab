@@ -18,6 +18,8 @@ import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import com.yourorg.appname.core.model.AdjustmentParams
 import com.yourorg.appname.core.model.AspectRatio
+import com.yourorg.appname.core.model.transitionWindows
+import com.yourorg.appname.core.shaders.CutEffect
 import com.yourorg.appname.core.model.AudioClip
 import com.yourorg.appname.core.model.ImageOverlay
 import com.yourorg.appname.core.model.LyricCue
@@ -184,6 +186,8 @@ class CompositionCompiler {
             (hasLiveOverlayProviders || hasImageOverlays || hasTextOverlays || hasLyrics)
 
         val compositionVideoEffects = buildList<Effect> {
+            val cuts = project.transitionWindows()
+            if (cuts.isNotEmpty()) add(CutEffect(cuts))
             if (shouldAttachOverlayEffect) {
                 val imagesProvider = liveImageOverlaysProvider ?: { project.imageOverlays }
                 val textsProvider = liveTextOverlaysProvider ?: { project.textOverlays }

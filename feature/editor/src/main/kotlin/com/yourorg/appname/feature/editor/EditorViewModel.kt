@@ -324,6 +324,12 @@ class EditorViewModel(
         applyEdit(deleted, selection = TimelineSelection.None)
     }
 
+    fun applyTransition(draft: CutDraft) {
+        val current = _uiState.value.project ?: return
+        val edited = draft.applyTo(current)
+        if (edited != current) applyEdit(edited, selection = TimelineSelection.None)
+    }
+
     fun onReorderVideo(id: String, target: Int) {
         val project = _uiState.value.project ?: return
         val result = TimelineOperations.reorderVideo(project, id, target, _uiState.value.isTrackLinkEnabled)
@@ -724,10 +730,10 @@ class EditorViewModel(
 
     // ---- Text overlay & lyric style operations ----
 
-    fun onAddTextOverlay(atPositionUs: Long): String? {
+    fun newTextDraft(atPositionUs: Long): TextOverlay? {
         val current = _uiState.value.project ?: return null
-        val startUs = atPositionUs.coerceAtLeast(0L)
         val totalUs = current.totalDurationUs
+        val startUs = atPositionUs.coerceIn(0L, (totalUs - TimelineOperations.MIN_CLIP_DURATION_US).coerceAtLeast(0L))
         val endUs = if (totalUs >= TimelineOperations.MIN_CLIP_DURATION_US) {
             (startUs + DEFAULT_TEXT_OVERLAY_DURATION_US).coerceAtMost(totalUs)
                 .coerceAtLeast(startUs + TimelineOperations.MIN_CLIP_DURATION_US)
@@ -735,20 +741,28 @@ class EditorViewModel(
             startUs + DEFAULT_TEXT_OVERLAY_DURATION_US
         }
         val overlayId = idGenerator()
-        val overlay = TextOverlay(
+        return TextOverlay(
             id = overlayId,
-            text = "Tap to edit",
+            text = "",
             startUs = startUs,
             endUs = endUs,
             fontId = FontRegistry.FONT_ID_SANS_BOLD,
             xNorm = 0.5f,
-            yNorm = 0.45f,
+            yNorm = 0.5f,
             scale = 1f,
             colorArgb = 0xFFFFFFFF,
             fontSizeSp = 32f,
             strokeColorArgb = 0xFF000000,
             strokeWidthPx = 4f,
         )
+    }
+
+    fun onAddTextOverlay(atPositionUs: Long): String? =
+        newTextDraft(atPositionUs)?.let { insertText(it) }
+
+    fun insertText(overlay: TextOverlay): String? {
+        val current = _uiState.value.project ?: return null
+        val overlayId = overlay.id
         val updated = TimelineOperations.addTextOverlay(current, overlay)
         applyEdit(updated, selection = TimelineSelection.TextOverlaySelection(overlayId))
         return overlayId

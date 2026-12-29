@@ -123,6 +123,10 @@ class CompositionBuildKeyTest {
     @Test
     fun changesOnStructuralEdits() {
         val base = sampleProject()
+        val changedCut = base.copy(videoClips = base.videoClips.map {
+            it.copy(outTransition = com.yourorg.appname.core.model.TransitionNode("test", "FLASH"))
+        })
+        assertNotEquals(CompositionBuildKey.fromProject(base), CompositionBuildKey.fromProject(changedCut))
         val baseKey = CompositionBuildKey.fromProject(base)
 
         assertNotEquals(

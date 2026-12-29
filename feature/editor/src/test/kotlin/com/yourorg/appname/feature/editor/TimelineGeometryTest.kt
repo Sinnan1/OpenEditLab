@@ -9,6 +9,14 @@ import org.junit.Test
 
 class TimelineGeometryTest {
     @Test
+    fun textMagnetCatchesCenterAndReleasesWithoutOscillation() {
+        assertEquals(.5f, snapTextAxis(.51f, .015f, false), .0001f)
+        assertEquals(.5f, snapTextAxis(.52f, .015f, true), .0001f)
+        assertEquals(.53f, snapTextAxis(.53f, .015f, true), .0001f)
+        assertEquals(.51f, snapTextAxis(.51f, 0f, false), .0001f)
+    }
+
+    @Test
     fun edgeScrollAcceleratesNearEdgesAndStopsOnCancellation() {
         assertEquals(0f, edgeSpeed(200f, 400, 1f), .001f)
         assertEquals(-edgeSpeed(380f, 400, 1f), edgeSpeed(20f, 400, 1f), .001f)

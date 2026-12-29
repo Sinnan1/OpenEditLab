@@ -29,6 +29,18 @@ class CompositionCompilerTest {
     private val compiler = CompositionCompiler()
 
     @Test
+    fun transitionPassIsSharedAcrossCutsAndAbsentWithoutTransitions() {
+        val clips = listOf(clip("a", false), clip("b", false), clip("c", false))
+        val base = project(clips)
+        assertTrue(compiler.compile(base)!!.effects.videoEffects.isEmpty())
+        val edit = com.yourorg.appname.core.model.TimelineOperations.setTransition(
+            base, "a", com.yourorg.appname.core.model.CutStyle.SPIN, 400_000L, true)
+        val result = compiler.compile(edit)!!
+        assertTrue(result.effects.videoEffects.single() is com.yourorg.appname.core.shaders.CutEffect)
+        assertEquals(3, result.sequences.first().editedMediaItems.size)
+    }
+
+    @Test
     fun fadesAtUnityVolumeStillInstallAudioProcessor() {
         val sound = AudioClip("fade", "file:///fade.wav", 9_000_000L,
             timelineStartUs = 500_000L, fadeInUs = 500_000L, fadeOutUs = 3_000_000L)

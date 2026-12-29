@@ -727,6 +727,10 @@ class EditorViewModelTest {
         viewModel.onImportVideoUris(listOf("file:///v1.mp4"))
         advanceUntilIdle()
 
+        val draft = viewModel.newTextDraft(1_000_000L)!!
+        assertEquals("", draft.text)
+        assertEquals(0.5f, draft.yNorm)
+        assertTrue(viewModel.uiState.value.project!!.textOverlays.isEmpty())
         val textId = viewModel.onAddTextOverlay(1_000_000L)!!
         advanceUntilIdle()
         assertEquals(textId, viewModel.uiState.value.selectedTextOverlayId)

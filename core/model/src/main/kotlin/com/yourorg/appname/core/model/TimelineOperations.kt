@@ -23,6 +23,20 @@ object TimelineOperations {
     fun appendClip(project: Project, clip: VideoClip): Project =
         project.copy(videoClips = project.videoClips + clip)
 
+    fun setTransition(
+        project: Project, clipId: String, style: CutStyle?, durationUs: Long, all: Boolean,
+    ): Project {
+        val clips = project.videoClips
+        if (clips.dropLast(1).none { it.id == clipId }) return project
+        return project.copy(videoClips = clips.mapIndexed { i, clip ->
+            if (i == clips.lastIndex || (!all && clip.id != clipId)) return@mapIndexed clip
+            val duration = minOf(durationUs, clip.trimmedDurationUs, clips[i + 1].trimmedDurationUs)
+            val node = if (style == null || duration <= 0L) null else
+                TransitionNode(clip.outTransition?.id ?: "cut-${clip.id}", style.name, duration)
+            clip.copy(outTransition = node)
+        })
+    }
+
     fun reorderVideo(project: Project, id: String, to: Int, linked: Boolean): Project {
         val clips = project.videoClips.toMutableList()
         val from = clips.indexOfFirst { it.id == id }

@@ -1,5 +1,6 @@
 package com.yourorg.appname.feature.editor
 
+import com.yourorg.appname.core.model.CutStyle
 import com.yourorg.appname.core.model.*
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
@@ -183,6 +184,7 @@ fun FilmstripTimeline(
     onClearSelection: () -> Unit = { onSelectClip(null) },
     onTrimClip: (clipId: String, newTrimStartUs: Long, newTrimEndUs: Long) -> Unit,
     onMoveAudioClip: (clipId: String, newTimelineStartUs: Long) -> Unit = { _, _ -> },
+    onCut: (CutDraft) -> Unit,
     onReorderVideo: (String, Int) -> Unit,
     onAudioFades: (String, Long, Long) -> Unit,
     onTrimAudioClip: (clipId: String, newTrimStartUs: Long, newTrimEndUs: Long) -> Unit = { _, _, _ -> },
@@ -727,6 +729,39 @@ fun FilmstripTimeline(
                                         .zIndex(if (lift != null) 4f else if (isSelected) 2f else 0f)
                                         .then(if (lift != null) Modifier.border(2.dp, TimelineAccent) else Modifier),
                                 )
+                            }
+                            if (moving == null && activeTrim == null) {
+                                for (index in 0 until clipLayouts.lastIndex) {
+                                    val left = clipLayouts[index]
+                                    val right = clipLayouts[index + 1]
+                                    val x = right.leftPx
+                                    if (x.toInt() !in window || selectedClipId == left.clip.id ||
+                                        selectedClipId == right.clip.id) continue
+                                    val node = left.clip.outTransition
+                                    val limit = minOf(2_000_000L, left.clip.trimmedDurationUs, right.clip.trimmedDurationUs)
+                                    if (limit <= 0L) continue
+                                    val style = CutStyle.parse(node?.transitionId)
+                                    val button = with(density) { minOf(30.dp, minOf(left.widthPx, right.widthPx).toDp()) }
+                                    Box(
+                                        Modifier.align(Alignment.CenterStart)
+                                            .offset(x = with(density) { x.toDp() } - button / 2)
+                                            .size(button).zIndex(3f)
+                                            .clickable(role = androidx.compose.ui.semantics.Role.Button,
+                                                onClickLabel = "Transition at cut ${index + 1}") {
+                                                latestOnPause()
+                                                onCut(CutDraft(left.clip.id, right.startUs, limit, style,
+                                                    (node?.durationUs ?: 500_000L).coerceIn(minOf(100_000L, limit), limit)))
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Box(Modifier.size(21.dp).background(
+                                            if (style == null) Color.White else TimelineAccent, RoundedCornerShape(4.dp)),
+                                            contentAlignment = Alignment.Center) {
+                                            Text(if (style == null) "▷◁" else "◆", color = Color.Black,
+                                                fontSize = 10.sp, lineHeight = 12.sp, maxLines = 1)
+                                        }
+                                    }
+                                }
                             }
                             moving?.let { move ->
                                 val target = clipLayouts.getOrNull(move.to) ?: return@let
@@ -1339,7 +1374,7 @@ fun FilmstripTimeline(
             selectedClipId != null -> "Trim ends · Hold to reorder"
             selectedAudioClipId != null -> "Drag to move · Dots to fade"
             selectedImageOverlayId != null -> "Overlay Studio  ›   ·   Drag to move"
-            selectedTextOverlayId != null -> "Text · Drag to move"
+            selectedTextOverlayId != null -> "Double-tap text to edit"
             else -> null
         }
         if (contextLabel != null) {

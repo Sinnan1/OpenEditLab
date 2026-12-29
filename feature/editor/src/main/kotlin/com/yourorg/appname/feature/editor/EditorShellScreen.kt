@@ -253,8 +253,16 @@ fun EditorShellScreen(
     val liveOverlayTransformHolder = remember(projectId) { LiveOverlayTransformHolder() }
     val liveTextTransformHolder = remember(projectId) { LiveTextTransformHolder() }
     var curveDraft by remember(projectId) { mutableStateOf<CurveDraft?>(null) }
-    val project = remember(uiState.project, curveDraft) {
-        uiState.project?.let { curveDraft?.applyTo(it) ?: it }
+    var cutDraft by remember(projectId) { mutableStateOf<CutDraft?>(null) }
+    fun finishCut(save: Boolean) {
+        val draft = cutDraft ?: return
+        previewController.pause()
+        if (save) viewModel.applyTransition(draft)
+        cutDraft = null
+        previewController.seekToUs(draft.centerUs)
+    }
+    val project = remember(uiState.project, curveDraft, cutDraft) {
+        uiState.project?.let { cutDraft?.applyTo(it) ?: curveDraft?.applyTo(it) ?: it }
     }
     fun finishCurve(save: Boolean) {
         val draft = curveDraft ?: return
@@ -287,6 +295,7 @@ fun EditorShellScreen(
     var showLyricsDrawer by remember { mutableStateOf(false) }
     var showLyricStyleDrawer by remember { mutableStateOf(false) }
     var showTextEditorDrawer by remember { mutableStateOf(false) }
+    var textEntryTab by remember { mutableStateOf(TextEditorTab.TEXT) }
     var isFullscreenPreview by remember { mutableStateOf(false) }
     var showVolumeDrawer by remember { mutableStateOf(false) }
     var showAudioOffsetDrawer by remember { mutableStateOf(false) }
@@ -311,6 +320,21 @@ fun EditorShellScreen(
         previewController.refreshCurrentFrame()
     }
     var liveTextPreview by remember { mutableStateOf<TextOverlay?>(null) }
+    var pendingText by remember(projectId) { mutableStateOf<TextOverlay?>(null) }
+    val latestPending = rememberUpdatedState(pendingText)
+    fun finishText() {
+        if (!showTextEditorDrawer) return
+        val edited = liveTextPreview
+        if (edited != null && edited.text.isNotBlank()) {
+            if (pendingText != null) viewModel.insertText(edited)
+            else viewModel.onMotionEdit(displayedPositionUs, text = edited)
+        }
+        showTextEditorDrawer = false
+        pendingText = null
+        liveTextPreview = null
+        liveTextTransformHolder.setOverride(null)
+        previewController.refreshCurrentFrameThrottled()
+    }
     var liveVideoTransformPreview by remember { mutableStateOf<Pair<String, VideoTransform>?>(null) }
     var pendingFontTargetTextId by remember { mutableStateOf<String?>(null) }
     var pendingFontTargetLyrics by remember { mutableStateOf(false) }
@@ -319,6 +343,8 @@ fun EditorShellScreen(
     val coroutineScope = rememberCoroutineScope()
     var leaving by remember { mutableStateOf(false) }
     fun exitEditor() {
+        if (showTextEditorDrawer) { finishText(); return }
+        if (cutDraft != null) { finishCut(false); return }
         if (leaving) return
         leaving = true
         previewController.pause()
@@ -332,8 +358,10 @@ fun EditorShellScreen(
         }
     }
     BackHandler(onBack = ::exitEditor)
+    BackHandler(enabled = showTextEditorDrawer) { finishText() }
     BackHandler(enabled = studio != null) { finishStudio(false) }
     BackHandler(enabled = curveDraft != null) { finishCurve(false) }
+    BackHandler(enabled = cutDraft != null) { finishCut(false) }
     BackHandler(enabled = isFullscreenPreview) { isFullscreenPreview = false }
 
     val pickFontLauncher = rememberLauncherForActivityResult(
@@ -527,18 +555,23 @@ fun EditorShellScreen(
             return
         }
         previewController.pause()
-        val createdId = viewModel.onAddTextOverlay(displayedPositionUs) ?: return
+        val draft = viewModel.newTextDraft(displayedPositionUs) ?: return
         closeAllDrawers()
-        viewModel.onSetBottomToolbarMode(BottomToolbarMode.ROOT)
-        showTextEditorDrawer = createdId.isNotEmpty()
+        viewModel.onClearSelection()
+        if (displayedPositionUs > draft.startUs) previewController.seekToUs(draft.startUs)
+        pendingText = draft
+        textEntryTab = TextEditorTab.TEXT
+        showTextEditorDrawer = true
     }
 
-    fun openTextEditorForSelected() {
+    fun openTextEditorForSelected(tab: TextEditorTab) {
+        if (showTextEditorDrawer) return
         closeAllDrawers()
         previewController.pause()
         uiState.project?.textOverlays?.firstOrNull { it.id == uiState.selectedTextOverlayId }?.let {
             if (displayedPositionUs !in it.startUs until it.endUs) previewController.seekToUs(it.startUs)
         }
+        textEntryTab = tab
         showTextEditorDrawer = true
     }
 
@@ -557,6 +590,7 @@ fun EditorShellScreen(
         showBeatsDrawer = true
     }
 
+
     fun openOpacityDrawer() {
         closeAllDrawers()
         previewController.pause()
@@ -567,6 +601,8 @@ fun EditorShellScreen(
     }
 
     fun openExportAndStart() {
+        finishText()
+        finishCut(true)
         finishCurve(true)
         finishStudio(true)
         val currentProject = viewModel.uiState.value.project ?: return
@@ -613,7 +649,7 @@ fun EditorShellScreen(
             previewController.seekToUs(layer.startUs)
         studio = StudioTab.Mask
     }
-    val selectedTextOverlay = remember(project?.textOverlays, uiState.selectedTextOverlayId) {
+    val selectedTextOverlay = pendingText ?: remember(project?.textOverlays, uiState.selectedTextOverlayId) {
         project?.textOverlays?.firstOrNull { it.id == uiState.selectedTextOverlayId }
     }?.atTime(displayedPositionUs)
     val motion = selectedImageOverlay?.motion() ?: selectedTextOverlay?.motion() ?: selectedClip?.motion(clipStart)
@@ -718,7 +754,7 @@ fun EditorShellScreen(
     }
     val scrubFrames = remember(project, previewFiles, budget.cacheMb) { ScrubCache(budget.cacheMb, project) }
     val canBridge = budget.allowBackgroundWork && foreground && !showExportSheet && uiState.streamingLyricCues.isEmpty() &&
-        !showAdjustDrawer && !showEffectsDrawer && liveVideoTransformPreview == null
+        cutDraft == null && !showTextEditorDrawer && !showAdjustDrawer && !showEffectsDrawer && liveVideoTransformPreview == null
     val latestPreviewFiles = rememberUpdatedState(previewFiles)
     LaunchedEffect(sources.map { it.sourceUri }, showExportSheet, foreground, proxyFailed, budget.allowBackgroundWork) {
         if (!foreground || showExportSheet || proxyFailed || !budget.allowBackgroundWork ||
@@ -787,7 +823,9 @@ fun EditorShellScreen(
                     liveOverlayTransformHolder.applyTo(latestImageOverlays.value).previewLayers(latestPreviewFiles.value)
                 },
                 liveTextOverlaysProvider = {
-                    liveTextTransformHolder.applyTo(latestTextOverlays.value)
+                    val layers = latestTextOverlays.value
+                    val pending = latestPending.value
+                    liveTextTransformHolder.applyTo(if (pending == null) layers else layers + pending)
                 },
 
                 liveLyricCuesProvider = { latestLyricCues.value },
@@ -808,6 +846,20 @@ fun EditorShellScreen(
                 error.localizedMessage ?: "Failed to prepare video preview",
             )
         }
+    }
+
+    // Only replay once the composition carrying this draft has been installed.
+    LaunchedEffect(cutDraft, lastAppliedBuildKey) {
+        val cut = cutDraft ?: return@LaunchedEffect
+        if (lastAppliedBuildKey != compositionBuildKey || compositionBuildKey == null) return@LaunchedEffect
+        val pad = cut.durationUs / 2 + 450_000L
+        val end = minOf(totalDurationUs, cut.centerUs + pad)
+        previewController.seekToUs((cut.centerUs - pad).coerceAtLeast(0L))
+        previewController.play()
+        kotlinx.coroutines.withTimeoutOrNull(6_000L) {
+            previewController.currentPositionUs.first { it >= end }
+        }
+        previewController.pause()
     }
 
     // Repaint the paused frame whenever non-structural edits (text, font, style, lyrics,
@@ -986,13 +1038,15 @@ fun EditorShellScreen(
                 selectedActiveOverlay = activeOverlayForTransform.takeIf { curveDraft == null },
                 studio = studio,
                 selectedOverlayAspectRatio = activeOverlayAspectRatio,
-                selectedActiveText = activeTextForTransform.takeIf { curveDraft == null },
+                selectedActiveText = activeTextForTransform?.takeIf { curveDraft == null && it.text.isNotBlank() },
+                textFonts = resolvedFontRegistry,
+                snapText = uiState.isSnapEnabled,
                 selectedActiveVideoClip = activeVideoClipForTransform.takeIf { curveDraft == null },
                 liveVideoTransform = liveVideoTransformPreview
                     ?.takeIf { it.first == activeVideoClipForTransform?.id }
                     ?.second,
                 onTapFocusVideo = {
-                    if (curveDraft == null) viewModel.onSelectClipAtPosition(displayedPositionUs)
+                    if (curveDraft == null && !showTextEditorDrawer) viewModel.onSelectClipAtPosition(displayedPositionUs)
                 },
                 onVideoTransformChange = { clipId, updated ->
                     if (isPlaying) previewController.pause()
@@ -1027,15 +1081,19 @@ fun EditorShellScreen(
                     if (isPlaying) previewController.pause()
                     liveTextPreview = updated
                     liveTextTransformHolder.setOverride(updated.copy(keys = emptyList()))
-                    previewController.refreshCurrentFrameThrottled()
+                    previewController.refreshCurrentFrameThrottled(if (budget.allowBackgroundWork) 32L else 48L)
                 },
                 onTextTransformCommit = { updated ->
-                    liveTextPreview = null
-                    liveTextTransformHolder.setOverride(null)
-                    viewModel.onMotionEdit(displayedPositionUs, text = updated)
-                    previewController.refreshCurrentFrame()
+                    if (showTextEditorDrawer) {
+                        liveTextPreview = updated
+                    } else {
+                        liveTextPreview = null
+                        liveTextTransformHolder.setOverride(null)
+                        viewModel.onMotionEdit(displayedPositionUs, text = updated)
+                        previewController.refreshCurrentFrameThrottled()
+                    }
                 },
-                onTextDoubleTap = ::openTextEditorForSelected,
+                onTextDoubleTap = { openTextEditorForSelected(TextEditorTab.TEXT) },
                 onEmptyTap = ::launchVideoPicker,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1061,10 +1119,11 @@ fun EditorShellScreen(
                 totalDurationUs = totalDurationUs,
                 isPlaying = isPlaying,
                 hasClips = hasClips,
-                canUndo = curveDraft == null && (if (studio != null) liveOverlayPreview != null else uiState.canUndo),
-                canRedo = curveDraft == null && studio == null && uiState.canRedo,
+                canUndo = !showTextEditorDrawer && cutDraft == null && curveDraft == null && (if (studio != null) liveOverlayPreview != null else uiState.canUndo),
+                canRedo = !showTextEditorDrawer && cutDraft == null && curveDraft == null && studio == null && uiState.canRedo,
                 isFullscreen = isFullscreenPreview,
                 onTogglePlayPause = {
+                    finishText()
                     finishCurve(true)
                     if (studio != null) finishStudio(true)
                     previewController.togglePlayPause()
@@ -1076,6 +1135,8 @@ fun EditorShellScreen(
 
             // 4 & 5. Collapsible in Fullscreen preview; otherwise active CapCutToolSheet OR Timeline + Tool Dock
             if (!isFullscreenPreview) when {
+                cutDraft != null -> TransitionSheet(checkNotNull(cutDraft),
+                    change = { cutDraft = it }, done = { finishCut(true) })
                 curveDraft != null -> CurveEditor(checkNotNull(curveDraft), displayedPositionUs,
                     change = { curveDraft = curveDraft?.copy(curve = it) },
                     seek = previewController::seekToUs,
@@ -1194,34 +1255,30 @@ fun EditorShellScreen(
 
                 showTextEditorDrawer && selectedTextOverlay != null -> {
                     TextEditorDrawer(
+                        initialTab = textEntryTab,
                         overlay = liveTextPreview?.takeIf { it.id == selectedTextOverlay.id } ?: selectedTextOverlay,
                         availableFonts = uiState.availableFonts,
                         fontRegistry = resolvedFontRegistry,
                         onLiveChange = { updated ->
                             liveTextPreview = updated
                             liveTextTransformHolder.setOverride(updated.copy(keys = emptyList()))
-                            previewController.refreshCurrentFrameThrottled()
+                            previewController.refreshCurrentFrameThrottled(if (budget.allowBackgroundWork) 32L else 48L)
                         },
-                        onCommit = { updated ->
-                            liveTextPreview = null
-                            liveTextTransformHolder.setOverride(null)
-                            viewModel.onMotionEdit(displayedPositionUs, text = updated)
-                            previewController.refreshCurrentFrame()
-                        },
+                        onCommit = { updated -> liveTextPreview = updated },
                         onImportFontClick = {
-                            launchFontPicker(targetTextId = selectedTextOverlay.id)
+                            val target = selectedTextOverlay.id
+                            finishText()
+                            launchFontPicker(targetTextId = target)
                         },
                         onDelete = {
                             showTextEditorDrawer = false
                             liveTextPreview = null
                             liveTextTransformHolder.setOverride(null)
-                            viewModel.onDeleteTextOverlay(selectedTextOverlay.id)
+                            if (pendingText == null) viewModel.onDeleteTextOverlay(selectedTextOverlay.id)
+                            pendingText = null
                             previewController.refreshCurrentFrame()
                         },
-                        onDismiss = {
-                            showTextEditorDrawer = false
-                            previewController.refreshCurrentFrame()
-                        },
+                        onDismiss = ::finishText,
                     )
                 }
 
@@ -1339,6 +1396,7 @@ fun EditorShellScreen(
                     val isVideoMuted = allVideoClips.isNotEmpty() && allVideoClips.all { it.volume <= 0.001f }
 
                     FilmstripTimeline(
+                        onCut = { cutDraft = it },
                         onOpenStudio = ::openStudio,
                         clips = allVideoClips,
                         audioClips = project?.audioClips.orEmpty(),
@@ -1648,6 +1706,8 @@ private fun EditorPreviewViewport(
     studio: StudioTab?,
     selectedOverlayAspectRatio: Float,
     selectedActiveText: TextOverlay?,
+    textFonts: FontRegistry,
+    snapText: Boolean,
     selectedActiveVideoClip: VideoClip?,
     liveVideoTransform: VideoTransform?,
     onTapFocusVideo: () -> Unit,
@@ -1805,10 +1865,17 @@ private fun EditorPreviewViewport(
                     val latestOnTextCommit by rememberUpdatedState(onTextTransformCommit)
                     val latestOnDoubleTap by rememberUpdatedState(onTextDoubleTap)
 
-                    val boxWidthPx = (canvasWidthPx * 0.72f * selectedActiveText.scale).coerceIn(60f, canvasWidthPx * 1.4f)
-                    val boxHeightPx = (canvasHeightPx * 0.14f * selectedActiveText.scale).coerceIn(36f, canvasHeightPx * 0.7f)
-                    val centerXPx = selectedActiveText.xNorm * canvasWidthPx
-                    val centerYPx = selectedActiveText.yNorm * canvasHeightPx
+                    var guideX by remember { mutableStateOf(false) }
+                    var guideY by remember { mutableStateOf(false) }
+                    val bounds = remember(selectedActiveText.copy(xNorm = 0f, yNorm = 0f, scale = 1f, rotationDegrees = 0f), textFonts) {
+                        textBounds(selectedActiveText, textFonts)
+                    }
+                    val factor = canvasWidthPx / 720f * selectedActiveText.scale
+                    val boxWidthPx = (bounds.width * factor).coerceAtLeast(1f)
+                    val boxHeightPx = (bounds.height * factor).coerceAtLeast(1f)
+                    val radians = Math.toRadians(selectedActiveText.rotationDegrees.toDouble())
+                    val centerXPx = selectedActiveText.xNorm * canvasWidthPx + bounds.offset * factor * kotlin.math.cos(radians).toFloat()
+                    val centerYPx = selectedActiveText.yNorm * canvasHeightPx + bounds.offset * factor * kotlin.math.sin(radians).toFloat()
                     val boxWidthDp = with(density) { boxWidthPx.toDp() }
                     val boxHeightDp = with(density) { boxHeightPx.toDp() }
 
@@ -1818,10 +1885,14 @@ private fun EditorPreviewViewport(
                             .pointerInput(selectedActiveText.id) {
                                 detectTapGestures(onDoubleTap = { latestOnDoubleTap() })
                             }
-                            .pointerInput(selectedActiveText.id) {
+                            .pointerInput(selectedActiveText.id, canvasWidthPx, canvasHeightPx, snapText) {
+                                val radius = if (snapText) 6.dp.toPx() else 0f
                                 awaitEachGesture {
                                     awaitFirstDown(requireUnconsumed = false)
                                     var current = latestText
+                                    var rawX = current.xNorm
+                                    var rawY = current.yNorm
+                                    var rawAngle = current.rotationDegrees
                                     var mutated = false
                                     do {
                                         val event = awaitPointerEvent()
@@ -1832,26 +1903,43 @@ private fun EditorPreviewViewport(
                                             val rotation = event.calculateRotation()
                                             if (pan.x != 0f || pan.y != 0f || zoom != 1f || rotation != 0f) {
                                                 mutated = true
+                                                rawX = (rawX + pan.x / canvasWidthPx).coerceIn(0f, 1f)
+                                                rawY = (rawY + pan.y / canvasHeightPx).coerceIn(0f, 1f)
+                                                rawAngle = TimelineOperations.normalizeRotationDegrees(rawAngle + rotation)
+                                                val x = snapTextAxis(rawX, radius / canvasWidthPx, guideX)
+                                                val y = snapTextAxis(rawY, radius / canvasHeightPx, guideY)
+                                                if (snapText && ((!guideX && x == .5f && current.xNorm != .5f) ||
+                                                        (!guideY && y == .5f && current.yNorm != .5f))) {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                                guideX = snapText && x == .5f
+                                                guideY = snapText && y == .5f
+                                                val nearest = (rawAngle / 45f).roundToInt() * 45f
                                                 current = current.copy(
-                                                    xNorm = (current.xNorm + pan.x / canvasWidthPx).coerceIn(0f, 1f),
-                                                    yNorm = (current.yNorm + pan.y / canvasHeightPx).coerceIn(0f, 1f),
+                                                    xNorm = x,
+                                                    yNorm = y,
                                                     scale = (current.scale * zoom).coerceIn(
                                                         TimelineOperations.MIN_OVERLAY_SCALE,
                                                         TimelineOperations.MAX_OVERLAY_SCALE,
                                                     ),
-                                                    rotationDegrees = current.rotationDegrees + rotation,
+                                                    rotationDegrees = if (snapText && rotation != 0f && abs(rawAngle - nearest) <= 3f)
+                                                        nearest else if (rotation == 0f) current.rotationDegrees else rawAngle,
                                                 )
                                                 latestOnTextChange(current)
                                                 event.changes.forEach { it.consume() }
                                             }
                                         }
                                     } while (pressed)
+                                    guideX = false
+                                    guideY = false
                                     if (mutated) {
                                         latestOnTextCommit(current)
                                     }
                                 }
                             },
                     ) {
+                        if (guideX) Box(Modifier.align(Alignment.Center).width(1.dp).fillMaxHeight().background(EditorAccent))
+                        if (guideY) Box(Modifier.align(Alignment.Center).height(1.dp).fillMaxWidth().background(EditorAccent))
                         Box(
                             modifier = Modifier
                                 .offset {
@@ -1866,7 +1954,7 @@ private fun EditorPreviewViewport(
                                 }
                                 .border(
                                     width = 1.5.dp,
-                                    color = Color(0xFFFFA94D),
+                                    color = EditorAccent,
                                     shape = RoundedCornerShape(6.dp),
                                 ),
                         )
@@ -2174,7 +2262,7 @@ private fun EditorToolDock(
     selectedVideoFillLabel: String,
     onBackClick: () -> Unit,
     onEditClick: () -> Unit,
-    onEditTextClick: () -> Unit,
+    onEditTextClick: (TextEditorTab) -> Unit,
     onSplitClick: () -> Unit,
     onDeleteClick: () -> Unit,
     onVolumeClick: () -> Unit,
@@ -2328,12 +2416,12 @@ private fun EditorToolDock(
                 DockToolItem(
                     icon = Icons.Rounded.Style,
                     label = "Style",
-                    onClick = onEditTextClick,
+                    onClick = { onEditTextClick(TextEditorTab.STYLE) },
                 )
                 DockToolItem(
                     icon = Icons.Rounded.AutoAwesome,
                     label = "Animate",
-                    onClick = onEditTextClick,
+                    onClick = { onEditTextClick(TextEditorTab.ANIMATE) },
                 )
                 DockToolItem(
                     icon = Icons.Rounded.DeleteOutline,

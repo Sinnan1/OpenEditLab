@@ -38,6 +38,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,7 +77,7 @@ private val TextDrawerTextPrimary = CapCutSheetColors.TextPrimary
 private val TextDrawerTextMuted = CapCutSheetColors.TextMuted
 private val TextDrawerDanger = CapCutSheetColors.Danger
 
-private enum class TextEditorTab(val label: String) {
+enum class TextEditorTab(val label: String) {
     TEXT("Text"),
     FONTS("Fonts"),
     STYLE("Style"),
@@ -124,6 +130,7 @@ private val NeonSwatches = listOf(
 @Composable
 fun TextEditorDrawer(
     overlay: TextOverlay,
+    initialTab: TextEditorTab = TextEditorTab.TEXT,
     availableFonts: List<FontSpec>,
     fontRegistry: FontRegistry? = null,
     onLiveChange: (TextOverlay) -> Unit,
@@ -136,12 +143,13 @@ fun TextEditorDrawer(
     val context = LocalContext.current
     val resolvedRegistry = fontRegistry ?: remember(context) { FontRegistry(context) }
 
-    var activeTab by remember { mutableStateOf(TextEditorTab.STYLE) }
+    var activeTab by remember(overlay.id, initialTab) { mutableStateOf(initialTab) }
+    val keyboard = LocalSoftwareKeyboardController.current
     var activeStyleSub by remember { mutableStateOf(StyleSubTab.FILL) }
     var activeFontFilter by remember { mutableStateOf(FontFilterChip.ALL) }
 
     // Keep text typing smooth without resetting cursor/draft on every keystroke.
-    var draft by remember(overlay.id) { mutableStateOf(overlay) }
+    var draft by remember(overlay) { mutableStateOf(overlay) }
 
     fun updateLive(next: TextOverlay) {
         draft = next
@@ -176,7 +184,10 @@ fun TextEditorDrawer(
                                 color = if (isSelected) TextDrawerAccent else Color.Transparent,
                                 shape = RoundedCornerShape(8.dp),
                             )
-                            .clickable { activeTab = tab }
+                            .clickable {
+                                if (tab != TextEditorTab.TEXT) keyboard?.hide()
+                                activeTab = tab
+                            }
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                     ) {
                         Text(
@@ -203,10 +214,21 @@ fun TextEditorDrawer(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        val focus = remember { FocusRequester() }
+                        var field by remember(overlay.id) {
+                            mutableStateOf(TextFieldValue(draft.text, TextRange(0, draft.text.length)))
+                        }
+                        LaunchedEffect(overlay.id) {
+                            focus.requestFocus()
+                            keyboard?.show()
+                        }
                         OutlinedTextField(
-                            value = draft.text,
-                            onValueChange = { updated -> updateLive(draft.copy(text = updated)) },
-                            label = { Text("Text content", fontSize = 12.sp) },
+                            value = field,
+                            onValueChange = { updated ->
+                                field = updated
+                                if (updated.text != draft.text) updateLive(draft.copy(text = updated.text))
+                            },
+                            placeholder = { Text("Type your text", color = TextDrawerTextMuted) },
                             maxLines = 3,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                             keyboardActions = KeyboardActions(
@@ -224,7 +246,7 @@ fun TextEditorDrawer(
                                 focusedLabelColor = TextDrawerAccent,
                                 unfocusedLabelColor = TextDrawerTextMuted,
                             ),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().focusRequester(focus),
                         )
 
                         Row(

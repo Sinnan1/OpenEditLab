@@ -51,6 +51,7 @@ internal class ShaderEffectProgram(
     useHdr: Boolean,
     fragmentShaderSource: String,
     private val intensityProvider: () -> Float,
+    private val bindFrame: ((GlProgram, Long) -> Unit)? = null,
 ) : BaseGlShaderProgram(useHdr, /* inputTexturePoolCapacity= */ 1) {
 
     private val glProgram: GlProgram
@@ -88,6 +89,7 @@ internal class ShaderEffectProgram(
         val timeSec = presentationTimeUs / 1_000_000f
         try {
             glProgram.use()
+            bindFrame?.invoke(glProgram, presentationTimeUs)
             glProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
             if (hasIntensityUniform) {
                 glProgram.setFloatUniform("uIntensity", intensity)
