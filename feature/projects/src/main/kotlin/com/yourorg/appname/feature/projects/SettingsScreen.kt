@@ -1,5 +1,8 @@
 package com.yourorg.appname.feature.projects
 
+import com.yourorg.appname.core.engine.PreviewProxies
+import com.yourorg.appname.core.engine.PreviewQuality
+import com.yourorg.appname.core.engine.PreviewSettings
 import android.app.ActivityManager
 import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -386,9 +389,66 @@ fun SettingsScreen(
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.height(20.dp))
+                }
+                item { PreviewPreferencesCard() }
+                item { Spacer(modifier = Modifier.height(20.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewPreferencesCard() {
+    val context = LocalContext.current
+    val preferences = remember(context) { PreviewSettings(context) }
+    val proxies = remember(context) { PreviewProxies(context) }
+    val scope = rememberCoroutineScope()
+    var quality by remember { mutableStateOf(preferences.quality) }
+    var bytes by remember { mutableStateOf<Long?>(null) }
+    var clearing by remember { mutableStateOf(false) }
+    LaunchedEffect(proxies) { bytes = proxies.cacheBytes() }
+
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = SettingsSurface,
+        border = BorderStroke(1.dp, SettingsBorder)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Preview quality", color = SettingsTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                PreviewQuality.entries.chunked(2).forEach { pair ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        pair.forEach { option ->
+                            val selected = quality == option
+                            Box(Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) SettingsAccent.copy(alpha = .15f) else SettingsCanvas)
+                                .selectable(selected, role = Role.RadioButton) {
+                                    preferences.quality = option
+                                    quality = option
+                                }.padding(6.dp), contentAlignment = Alignment.Center) {
+                                Text(option.label, color = if (selected) SettingsAccent else SettingsTextMuted,
+                                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
                 }
             }
+            Text(when (quality) {
+                PreviewQuality.AUTO -> "Adapts to device performance, heat and battery saver."
+                PreviewQuality.PERFORMANCE -> "360p preview for faster editing."
+                PreviewQuality.BALANCED -> "540p preview with lightweight video copies."
+                PreviewQuality.HIGH -> "720p preview using the original video."
+            } + " Exports always use original media.", color = SettingsTextMuted, fontSize = 12.sp, lineHeight = 17.sp)
+            HorizontalDivider(color = SettingsBorder)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Preview cache", Modifier.weight(1f), color = SettingsTextPrimary, fontWeight = FontWeight.Medium)
+                TextButton(enabled = !clearing && (bytes ?: 0L) > 0L, onClick = {
+                    clearing = true
+                    scope.launch {
+                        try { bytes = proxies.clearCache() } finally { clearing = false }
+                    }
+                }) { Text(if (clearing) "Clearing…" else "Clear cache") }
+            }
+            Text((bytes?.let { String.format(Locale.getDefault(), "%.1f MiB of 384 MiB", it / 1048576.0) }
+                ?: "Checking storage…") + " · Cleared copies rebuild when needed.",
+                color = SettingsTextMuted, fontSize = 12.sp, lineHeight = 17.sp)
         }
     }
 }

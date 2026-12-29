@@ -36,6 +36,10 @@ class PreviewController(context: Context) {
         .build()
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    private var redrawWhenReady = false
+    private var settlingSinceMs = 0L
+    private var slowUntilMs = 0L
+    val slowSeeks: Boolean get() = SystemClock.elapsedRealtime() < slowUntilMs
     private var pollingJob: Job? = null
     private var trailingRefreshJob: Job? = null
     private var totalDurationUs: Long = 0L
@@ -86,6 +90,12 @@ class PreviewController(context: Context) {
                     if (!compositionPlayer.isPlaying) {
                         _isPlaying.value = false
                     }
+                    if (redrawWhenReady && !compositionPlayer.playWhenReady) {
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - settlingSinceMs >= 350L) slowUntilMs = now + 60_000L
+                        redrawWhenReady = false
+                        refreshCurrentFrameThrottled()
+                    }
                     syncCurrentPosition()
                 }
 
@@ -117,6 +127,8 @@ class PreviewController(context: Context) {
         totalDurationUs: Long = 0L,
     ) {
         if (isReleased) return
+        redrawWhenReady = false
+        endScrubbing()
         _playbackError.value = null
         stopPolling()
         trailingRefreshJob?.cancel()
@@ -144,6 +156,7 @@ class PreviewController(context: Context) {
         _currentPositionUs.value = clampedUs
     }
 
+
     fun togglePlayPause() {
         if (isReleased || !hasComposition) return
         if (_isPlaying.value || compositionPlayer.isPlaying) {
@@ -155,6 +168,8 @@ class PreviewController(context: Context) {
 
     fun play() {
         if (isReleased || !hasComposition) return
+        redrawWhenReady = false
+        endScrubbing()
         val atOrNearEnd = isEnded ||
             compositionPlayer.playbackState == Player.STATE_ENDED ||
             (totalDurationUs > 0L && _currentPositionUs.value >= (totalDurationUs - END_OF_TIMELINE_TOLERANCE_US))
@@ -175,8 +190,48 @@ class PreviewController(context: Context) {
         stopPolling()
     }
 
+    /** Pause before entering Media3 scrub mode so leaving it never resumes playback. */
+    fun previewScrub(positionUs: Long) {
+        if (isReleased || !hasComposition) return
+        if (!compositionPlayer.isScrubbingModeEnabled) {
+            pause()
+            compositionPlayer.setScrubbingModeEnabled(true)
+        }
+        dispatchSeek(scrubFrameUs(positionUs, totalDurationUs))
+    }
+
+    fun endScrubbing() {
+        if (!isReleased && compositionPlayer.isScrubbingModeEnabled) {
+            compositionPlayer.setScrubbingModeEnabled(false)
+        }
+    }
+
+    fun settleScrub(positionUs: Long) {
+        if (isReleased || !hasComposition) return
+        if (compositionPlayer.playWhenReady) pause()
+        val frameUs = scrubFrameUs(positionUs, totalDurationUs)
+        endScrubbing()
+        // Media3 reports the pending position during buffering. Let an identical seek finish.
+        if (needsSettledSeek(frameUs, compositionPlayer.currentPosition,
+                compositionPlayer.playbackState == Player.STATE_ENDED)) {
+            dispatchSeek(frameUs)
+        }
+        settlingSinceMs = SystemClock.elapsedRealtime()
+        redrawWhenReady = compositionPlayer.playbackState == Player.STATE_BUFFERING
+        if (!redrawWhenReady && compositionPlayer.playbackState == Player.STATE_READY) {
+            refreshCurrentFrameThrottled()
+        }
+    }
+
     fun seekToUs(positionUs: Long) {
         if (isReleased || !hasComposition) return
+        endScrubbing()
+        dispatchSeek(positionUs)
+    }
+
+    private fun dispatchSeek(positionUs: Long) {
+        redrawWhenReady = false
+        trailingRefreshJob?.cancel()
         val clampedUs = clampPositionUs(positionUs)
         isEnded = false
         compositionPlayer.seekTo(clampedUs / 1_000L)
@@ -296,3 +351,10 @@ class PreviewController(context: Context) {
         const val END_OF_TIMELINE_TOLERANCE_US = 50_000L
     }
 }
+
+// The end timestamp is exclusive. Seek inside the last playable millisecond.
+internal fun scrubFrameUs(positionUs: Long, durationUs: Long): Long =
+    positionUs.coerceIn(0L, (durationUs - 1L).coerceAtLeast(0L))
+
+internal fun needsSettledSeek(targetUs: Long, playerMs: Long, ended: Boolean): Boolean =
+    ended || targetUs / 1_000L != playerMs

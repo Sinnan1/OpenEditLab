@@ -14,13 +14,9 @@ import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.inspector.frame.FrameExtractor
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -45,6 +41,7 @@ interface ThumbnailExtractor {
         targetHeightPx: Int = DEFAULT_THUMBNAIL_HEIGHT_PX,
     ): Bitmap?
 
+
     fun release()
 
     companion object {
@@ -61,7 +58,7 @@ interface ThumbnailExtractor {
 /**
  * [ThumbnailExtractor] backed by Media3 [FrameExtractor] with an automatic
  * [MediaMetadataRetriever] fallback, 24 MB byte-bounded [LruCache], 500ms
- * timestamp bucketing, in-flight request deduplication, and bounded IO parallelism.
+ * timestamp bucketing, and a single cancellable decode shared across visible tiles.
  */
 @OptIn(UnstableApi::class)
 class AndroidThumbnailExtractor(
@@ -69,16 +66,16 @@ class AndroidThumbnailExtractor(
 ) : ThumbnailExtractor {
 
     private val appContext = context.applicationContext
-    private val decodeDispatcher = Dispatchers.IO.limitedParallelism(MAX_PARALLEL_DECODES)
-    private val extractorScope = CoroutineScope(SupervisorJob() + decodeDispatcher)
+
 
     private val memoryCache = object : LruCache<ThumbnailCacheKey, Bitmap>(CACHE_MAX_BYTES) {
         override fun sizeOf(key: ThumbnailCacheKey, value: Bitmap): Int =
             value.allocationByteCount.coerceAtLeast(1)
     }
 
-    private val inFlightMutex = Mutex()
-    private val inFlight = HashMap<ThumbnailCacheKey, Deferred<Bitmap?>>()
+    // Hold the permit across the suspended Media3 future. Limiting dispatcher threads
+    // alone leaves an unbounded queue inside FrameExtractor during a fling.
+    private val decodeGate = Mutex()
 
     private val frameExtractorsLock = Any()
     private val frameExtractors = object : LinkedHashMap<Pair<String, Int>, FrameExtractor>(
@@ -96,6 +93,7 @@ class AndroidThumbnailExtractor(
             return false
         }
     }
+
 
     @Volatile
     private var isReleased = false
@@ -117,40 +115,23 @@ class AndroidThumbnailExtractor(
             memoryCache.get(key)?.takeIf { !it.isRecycled }?.let { return it }
         }
 
-        val deferred = inFlightMutex.withLock {
+        return decodeGate.withLock {
             if (isReleased) return null
-            synchronized(memoryCache) {
-                memoryCache.get(key)?.takeIf { !it.isRecycled }?.let { return it }
-            }
-            inFlight[key] ?: extractorScope.async {
-                try {
-                    if (isReleased) return@async null
-                    val bitmap = extractFrame(key)
-                    if (!isReleased && bitmap != null && !bitmap.isRecycled) {
-                        synchronized(memoryCache) {
-                            memoryCache.put(key, bitmap)
-                        }
-                    }
-                    bitmap
-                } finally {
-                    withContext(NonCancellable) {
-                        inFlightMutex.withLock {
-                            inFlight.remove(key)
-                        }
-                    }
+            memoryCache.get(key)?.takeIf { !it.isRecycled }?.let { return it }
+            val bitmap = withContext(Dispatchers.IO) { extractFrame(key) }
+            if (bitmap != null && !bitmap.isRecycled) {
+                synchronized(memoryCache) {
+                    if (!isReleased) memoryCache.put(key, bitmap)
                 }
-            }.also { created ->
-                inFlight[key] = created
             }
+            bitmap
         }
-
-        return runCatching { deferred.await() }.getOrNull()
     }
 
     override fun release() {
         if (isReleased) return
         isReleased = true
-        extractorScope.cancel()
+
         val toClose = synchronized(frameExtractorsLock) {
             val snapshot = frameExtractors.values.toList()
             frameExtractors.clear()
@@ -177,6 +158,9 @@ class AndroidThumbnailExtractor(
             return frameExtractorResult
         }
 
+        // A disappearing tile cancels its future. Do not start a second decoder for it.
+        currentCoroutineContext().ensureActive()
+        if (isReleased) return null
         return extractWithMetadataRetriever(
             sourceUri = key.sourceUri,
             timestampUs = key.timestampBucketUs,
@@ -294,27 +278,27 @@ class AndroidThumbnailExtractor(
         return scaled
     }
 
-    private suspend fun <T> ListenableFuture<T>.awaitResult(): T =
-        suspendCancellableCoroutine { cont ->
-            addListener(
-                {
-                    try {
-                        cont.resume(get())
-                    } catch (e: Exception) {
-                        cont.resumeWithException(e.cause ?: e)
-                    }
-                },
-                MoreExecutors.directExecutor(),
-            )
-            cont.invokeOnCancellation {
-                cancel(true)
-            }
-        }
-
     companion object {
         private const val CACHE_MAX_BYTES = 24 * 1024 * 1024 // 24 MB
-        private const val MAX_PARALLEL_DECODES = 2
+
         private const val MAX_OPEN_EXTRACTORS = 3
         private const val FRAME_EXTRACTOR_TIMEOUT_MS = 5_000L
     }
 }
+
+internal suspend fun <T> ListenableFuture<T>.awaitResult(): T =
+    suspendCancellableCoroutine { cont ->
+        addListener(
+            {
+                try {
+                    cont.resume(get())
+                } catch (e: Exception) {
+                    cont.resumeWithException(e.cause ?: e)
+                }
+            },
+            MoreExecutors.directExecutor(),
+        )
+        cont.invokeOnCancellation {
+            cancel(true)
+        }
+    }

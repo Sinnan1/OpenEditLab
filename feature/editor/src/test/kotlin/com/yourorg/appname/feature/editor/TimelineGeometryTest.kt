@@ -8,6 +8,33 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TimelineGeometryTest {
+    @Test
+    fun scrubPreviewSkipsRepeatedSnapPointsAndCoalescesFastSwipes() {
+        assertTrue(TimelineGeometry.shouldPreviewScrub(null, 0, 0, false))
+        assertTrue(!TimelineGeometry.shouldPreviewScrub(42, 42, 500, true))
+        assertTrue(!TimelineGeometry.shouldPreviewScrub(42, 99, 80, false))
+        assertTrue(TimelineGeometry.shouldPreviewScrub(42, 99, 80, true))
+        assertTrue(TimelineGeometry.shouldPreviewScrub(42, 99, 125, false))
+    }
+
+    @Test
+    fun longClipDecodesOnlyNearbyTiles() {
+        val window = TimelineGeometry.renderWindow(7200, 400)
+        assertEquals(window, TimelineGeometry.renderWindow(7299, 400))
+        assertEquals(170..190, TimelineGeometry.visibleTiles(window, 0f, 14400f, 360))
+        assertTrue(TimelineGeometry.visibleTiles(window, 9000f, 500f, 10).isEmpty())
+        assertEquals(0..0, TimelineGeometry.visibleTiles(window, 7000f, 20f, 1))
+    }
+
+    @Test
+    fun renderWindowCoversViewportAcrossBucketBoundaries() {
+        for (scroll in 0..2500) {
+            val window = TimelineGeometry.renderWindow(scroll, 393)
+            assertTrue((scroll - 197).coerceAtLeast(0) in window)
+            assertTrue(scroll + 197 in window)
+        }
+    }
+
 
     @Test
     fun waveformPreservesNegativeTransientsAndPartialBins() {

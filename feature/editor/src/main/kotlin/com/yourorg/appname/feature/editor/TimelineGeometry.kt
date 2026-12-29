@@ -30,6 +30,30 @@ data class TrimPreview(
  * Pure timeline coordinate and trim-clamping math (zero Android or Compose dependencies).
  */
 object TimelineGeometry {
+    internal fun shouldPreviewScrub(previousUs: Long?, nextUs: Long, elapsedMs: Long, precise: Boolean): Boolean {
+        if (previousUs == null) return true
+        val intervalMs = if (precise) 66L else 125L
+        return previousUs != nextUs && elapsedMs >= intervalMs
+    }
+
+    // Keep a stable render window for a quarter-screen of scrolling in either direction.
+    internal fun renderWindow(scrollPx: Int, viewportPx: Int): IntRange {
+        val stride = (viewportPx / 4).coerceAtLeast(1)
+        val center = scrollPx / stride * stride
+        val radius = viewportPx / 2 + stride * 2
+        return (center - radius).coerceAtLeast(0)..(center + radius)
+    }
+
+    internal fun visibleTiles(window: IntRange, left: Float, width: Float, count: Int): IntRange {
+        if (width <= 0 || count <= 0 || left > window.last || left + width < window.first) {
+            return IntRange.EMPTY
+        }
+        val tile = width / count
+        val first = ((window.first - left) / tile).toInt().coerceIn(0, count - 1)
+        val last = ((window.last - left) / tile).toInt().coerceIn(first, count - 1)
+        return first..last
+    }
+
     const val MIN_DP_PER_SEC: Float = 16f
     const val MAX_DP_PER_SEC: Float = 140f
     const val DEFAULT_DP_PER_SEC: Float = 48f

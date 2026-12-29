@@ -44,6 +44,12 @@ import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -150,7 +156,7 @@ fun FilmstripTimeline(
     textOverlays: List<TextOverlay> = emptyList(),
     lyricCues: List<LyricCue> = emptyList(),
     selection: TimelineSelection = TimelineSelection.None,
-    currentPositionUs: Long,
+    playbackPosition: androidx.compose.runtime.State<Long>,
     totalDurationUs: Long,
     isPlaying: Boolean,
     isImporting: Boolean,
@@ -163,6 +169,9 @@ fun FilmstripTimeline(
     onToggleMuteVideo: () -> Unit = {},
     onPausePlayback: () -> Unit,
     onSeekToUs: (Long) -> Unit,
+    onPreviewScrub: (Long) -> Unit,
+    onEndScrubbing: () -> Unit,
+    onSettleScrub: (Long) -> Unit,
     onScrubPositionChanged: (Long?) -> Unit,
     onSelectClip: (String?) -> Unit,
     onSelectAudioClip: (String?) -> Unit = {},
@@ -209,8 +218,7 @@ fun FilmstripTimeline(
     var activeTrim by remember { mutableStateOf<ActiveTrimState?>(null) }
     var activeLayerDrag by remember { mutableStateOf<ActiveLayerDragState?>(null) }
     var activeSnapAnchor by remember { mutableStateOf<SnapAnchor?>(null) }
-    var lastScrollValue by remember { mutableStateOf(0) }
-    var lastScrollTimeMs by remember { mutableLongStateOf(0L) }
+
     val snappedBeatUs = activeSnapAnchor?.takeIf { it.kind == SnapAnchorKind.BEAT_MARKER }?.timestampUs
 
     val isInteractingWithItem = activeTrim != null || activeLayerDrag != null
@@ -222,10 +230,12 @@ fun FilmstripTimeline(
     val latestIsPlaying by rememberUpdatedState(isPlaying)
     val latestIsSnapEnabled by rememberUpdatedState(isSnapEnabled)
     val latestTotalDurationUs by rememberUpdatedState(totalDurationUs)
-    val latestCurrentPositionUs by rememberUpdatedState(currentPositionUs)
+    val latestCurrentPositionUs by playbackPosition
     val latestPxPerSec by rememberUpdatedState(pxPerSec)
     val latestOnPause by rememberUpdatedState(onPausePlayback)
     val latestOnSeek by rememberUpdatedState(onSeekToUs)
+    val latestOnPreview by rememberUpdatedState(onPreviewScrub)
+    val latestOnSettle by rememberUpdatedState(onSettleScrub)
     val latestOnScrubPosition by rememberUpdatedState(onScrubPositionChanged)
 
     // Apply transient trim preview to clip list while dragging a handle
@@ -266,6 +276,11 @@ fun FilmstripTimeline(
         TimelineSnapEngine.computeZoomAwareSnapThresholdUs(pxPerSec, densityValue)
     }
     val latestSnapThresholdUs by rememberUpdatedState(snapThresholdUs)
+    val scrubAnchors by rememberUpdatedState(remember(snapProjectSnapshot) {
+        TimelineSnapEngine.collectSnapAnchors(
+            project = snapProjectSnapshot, playheadUs = 0L, excludePlayhead = true, excludeLayerId = null,
+        )
+    })
 
     fun applySnapResult(result: SnapResult): Long {
         val nextAnchor = result.anchor
@@ -285,7 +300,7 @@ fun FilmstripTimeline(
             activeSnapAnchor = null
             return rawUs
         }
-        val anchors = TimelineSnapEngine.collectSnapAnchors(
+        val anchors = if (excludePlayhead && excludeLayerId == null) scrubAnchors else TimelineSnapEngine.collectSnapAnchors(
             project = latestSnapProject,
             playheadUs = latestCurrentPositionUs,
             excludePlayhead = excludePlayhead,
@@ -345,62 +360,93 @@ fun FilmstripTimeline(
     }
 
     // Keep paused keyframe jumps and playback aligned with the fixed playhead.
-    LaunchedEffect(currentPositionUs, pxPerSec, isPlaying, isInteractingWithItem, isPinching, scrollState.maxValue) {
-        if (wasScrollingByUser || isInteractingWithItem || isPinching || scrollState.isScrollInProgress) return@LaunchedEffect
-        val targetPx = TimelineGeometry.timeUsToPx(currentPositionUs, pxPerSec).roundToInt()
-        if (targetPx != scrollState.value) {
-            isProgrammaticScroll = true
-            try {
-                scrollState.scrollTo(targetPx)
-            } finally {
-                isProgrammaticScroll = false
+    LaunchedEffect(playbackPosition, pxPerSec, isInteractingWithItem, isPinching, scrollState.maxValue) {
+        if (isInteractingWithItem || isPinching) return@LaunchedEffect
+        snapshotFlow { playbackPosition.value }.collect { position ->
+            if (wasScrollingByUser || scrollState.isScrollInProgress) return@collect
+            val targetPx = TimelineGeometry.timeUsToPx(position, pxPerSec).roundToInt()
+            if (targetPx != scrollState.value) {
+                isProgrammaticScroll = true
+                try {
+                    scrollState.scrollTo(targetPx)
+                } finally {
+                    isProgrammaticScroll = false
+                }
             }
         }
     }
 
-    // 2. Scroll -> playback pause + throttled seek + final exact seek on settle
-    LaunchedEffect(scrollState.isScrollInProgress, scrollState.value, pxPerSec, isInteractingWithItem, isPinching) {
-        if (isProgrammaticScroll || isInteractingWithItem || isPinching || pendingZoomAnchorUs != null) {
+    val latestEndScrubbing by rememberUpdatedState(onEndScrubbing)
+    androidx.compose.runtime.DisposableEffect(scrollState) {
+        onDispose {
+            latestEndScrubbing()
+            if (wasScrollingByUser) latestOnScrubPosition(null)
+        }
+    }
+
+    // Follow drag and fling in one collector without recomposing the lanes for every pixel.
+    LaunchedEffect(scrollState, densityValue, isInteractingWithItem, isPinching, pendingZoomAnchorUs) {
+        if (isInteractingWithItem || isPinching || pendingZoomAnchorUs != null) {
+            if (wasScrollingByUser) {
+                latestEndScrubbing()
+                wasScrollingByUser = false
+                latestOnScrubPosition(null)
+                activeSnapAnchor = null
+            }
             return@LaunchedEffect
         }
-
-        if (scrollState.isScrollInProgress) {
-            wasScrollingByUser = true
-            if (latestIsPlaying) {
-                latestOnPause()
+        var previousPx = scrollState.value
+        var previousMs = 0L
+        var lastPreviewUs: Long? = null
+        var idlePreview: Job? = null
+        snapshotFlow {
+            if (scrollState.isScrollInProgress && !isProgrammaticScroll) scrollState.value else null
+        }.collect { pixel ->
+            if (pixel == null && !wasScrollingByUser) return@collect
+            idlePreview?.cancel()
+            val duration = latestTotalDurationUs.coerceAtLeast(0L)
+            val rawUs = TimelineGeometry.pxToTimeUs((pixel ?: scrollState.value).toFloat(), latestPxPerSec)
+                .coerceIn(0L, duration)
+            if (pixel == null) {
+                wasScrollingByUser = false
+                // Always resolve the final frame, even if the last preview was throttled.
+                val finalUs = snapSingleEdge(rawUs, excludePlayhead = true).coerceIn(0L, duration)
+                latestOnSettle(finalUs)
+                latestOnScrubPosition(null)
+                activeSnapAnchor = null
+                lastPreviewUs = null
+                return@collect
             }
-            val now = System.currentTimeMillis()
-            val dtMs = (now - lastScrollTimeMs).coerceAtLeast(1L)
-            val scrollDeltaPx = kotlin.math.abs(scrollState.value - lastScrollValue)
-            val speedDpPerSec = (scrollDeltaPx / densityValue) / (dtMs / 1000f)
-            lastScrollValue = scrollState.value
-            lastScrollTimeMs = now
 
-            val rawScrubUs = TimelineGeometry.pxToTimeUs(scrollState.value.toFloat(), latestPxPerSec)
-                .coerceIn(0L, latestTotalDurationUs.coerceAtLeast(0L))
-            // Velocity-gated CTI snapping: engage only on slow precision scrubs (<= 280 dp/s)
-            val scrubUs = if (speedDpPerSec <= TimelineSnapEngine.MAX_SCRUB_SNAP_VELOCITY_DP_PER_SEC) {
-                snapSingleEdge(rawScrubUs, excludePlayhead = true)
-                    .coerceIn(0L, latestTotalDurationUs.coerceAtLeast(0L))
+            val now = android.os.SystemClock.uptimeMillis()
+            val speed = if (!wasScrollingByUser) {
+                wasScrollingByUser = true
+                if (latestIsPlaying) latestOnPause()
+                0f
+            } else {
+                kotlin.math.abs(pixel - previousPx) * 1000f / densityValue / (now - previousMs).coerceAtLeast(1L)
+            }
+            previousPx = pixel
+            previousMs = now
+            val precise = speed <= TimelineSnapEngine.MAX_SCRUB_SNAP_VELOCITY_DP_PER_SEC
+            val scrubUs = if (precise) {
+                snapSingleEdge(rawUs, excludePlayhead = true).coerceIn(0L, duration)
             } else {
                 activeSnapAnchor = null
-                rawScrubUs
+                rawUs
             }
             latestOnScrubPosition(scrubUs)
-
-            if (now - lastSeekDispatchMs >= SCRUB_SEEK_THROTTLE_MS) {
+            if (TimelineGeometry.shouldPreviewScrub(lastPreviewUs, scrubUs, now - lastSeekDispatchMs, precise)) {
                 lastSeekDispatchMs = now
-                latestOnSeek(scrubUs)
+                lastPreviewUs = scrubUs
+                latestOnPreview(scrubUs)
             }
-        } else if (wasScrollingByUser) {
-            wasScrollingByUser = false
-            val rawFinalUs = TimelineGeometry.pxToTimeUs(scrollState.value.toFloat(), latestPxPerSec)
-                .coerceIn(0L, latestTotalDurationUs.coerceAtLeast(0L))
-            val finalUs = snapSingleEdge(rawFinalUs, excludePlayhead = true)
-                .coerceIn(0L, latestTotalDurationUs.coerceAtLeast(0L))
-            latestOnSeek(finalUs)
-            latestOnScrubPosition(null)
-            activeSnapAnchor = null
+            // A stationary finger keeps the scroll gesture open. Flush the last skipped sample.
+            idlePreview = launch {
+                delay(150)
+                latestOnSettle(scrubUs)
+                lastPreviewUs = scrubUs
+            }
         }
     }
 
@@ -474,6 +520,10 @@ fun FilmstripTimeline(
     ) {
         val viewportWidthDp = maxWidth
         val halfViewportDp = viewportWidthDp / 2f
+        val viewportPx = with(density) { viewportWidthDp.roundToPx() }
+        val window by remember(scrollState, viewportPx) {
+            derivedStateOf { TimelineGeometry.renderWindow(scrollState.value, viewportPx) }
+        }
         val contentDurationWidthPx = max(
             TimelineGeometry.timeUsToPx(timelineBoundUs, pxPerSec),
             1f,
@@ -503,6 +553,7 @@ fun FilmstripTimeline(
 
                 // Top time ruler (24dp) — stays pinned above vertically scrolling layer lanes
                 TimelineRuler(
+                    window = window,
                     totalDurationUs = if (timelineBoundUs > 0L) timelineBoundUs else 4_000_000L,
                     pxPerSec = pxPerSec,
                     minLabelSpacingPx = minLabelSpacingPx,
@@ -541,7 +592,9 @@ fun FilmstripTimeline(
                                 val widthDp = with(density) { layout.widthPx.coerceAtLeast(24f).toDp() }
 
                                 FilmstripClipItem(
-                                    playhead = currentPositionUs - layout.startUs,
+                                    window = window,
+                                    leftPx = layout.leftPx,
+                                    playhead = if (isSelected && layout.clip.keys.isNotEmpty()) latestCurrentPositionUs - layout.startUs else 0L,
                                     clip = layout.clip,
                                     originalClip = originalClip,
                                     isSelected = isSelected,
@@ -592,7 +645,7 @@ fun FilmstripTimeline(
                                             layout.startUs + (adjustedPreview.trimEndUs - adjustedPreview.trimStartUs)
                                         }
                                         latestOnScrubPosition(cutOffsetUs)
-                                        val now = System.currentTimeMillis()
+                                        val now = android.os.SystemClock.uptimeMillis()
                                         if (now - lastSeekDispatchMs >= SCRUB_SEEK_THROTTLE_MS) {
                                             lastSeekDispatchMs = now
                                             latestOnSeek(cutOffsetUs)
@@ -681,7 +734,7 @@ fun FilmstripTimeline(
                             DraggableLayerPill(
                                 id = overlay.id,
                                 motion = overlay.motion(),
-                                playhead = currentPositionUs,
+                                playhead = if (isSelected && overlay.keys.isNotEmpty()) latestCurrentPositionUs else null,
                                 label = overlay.displayName,
                                 durationUs = (displayEndUs - displayStartUs).coerceAtLeast(0L),
                                 icon = if (overlay.video != null) Icons.Rounded.Videocam else Icons.Rounded.Image,
@@ -799,7 +852,7 @@ fun FilmstripTimeline(
                             DraggableLayerPill(
                                 id = textOverlay.id,
                                 motion = textOverlay.motion(),
-                                playhead = currentPositionUs,
+                                playhead = if (isSelected && textOverlay.keys.isNotEmpty()) latestCurrentPositionUs else null,
                                 label = textOverlay.text.ifBlank { "Text" },
                                 durationUs = (displayEndUs - displayStartUs).coerceAtLeast(0L),
                                 icon = Icons.Rounded.TextFields,
@@ -973,8 +1026,8 @@ fun FilmstripTimeline(
                                     val sourceStart = displayTrimStartUs + (clampedAudio.first - displayTimelineStartUs)
                                     val wave = audioWaveform(
                                         audioClip.sourceUri, audioClip.sourceDurationUs, sourceStart, visibleDurationUs,
-                                        sourceStart + TimelineGeometry.pxToTimeUs(scrollState.value.toFloat(), pxPerSec) - clampedAudio.first,
-                                        TimelineGeometry.pxToTimeUs(with(density) { halfViewportDp.toPx() }, pxPerSec) + 500_000L,
+                                        sourceStart + TimelineGeometry.pxToTimeUs((window.first + window.last) / 2f, pxPerSec) - clampedAudio.first,
+                                        TimelineGeometry.pxToTimeUs((window.last - window.first) / 2f, pxPerSec) + 500_000L,
                                         audioClip.volume <= .001f,
                                     )
                                     DraggableLayerPill(
@@ -1152,11 +1205,11 @@ fun FilmstripTimeline(
             }
             val anchorPx = TimelineGeometry.timeUsToPx(snapAnchor.timestampUs, pxPerSec)
             val centerViewportPx = with(density) { halfViewportDp.toPx() }
-            val screenXPx = centerViewportPx + (anchorPx - scrollState.value)
+
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .offset { IntOffset(screenXPx.roundToInt(), 0) }
+                    .offset { IntOffset((centerViewportPx + anchorPx).roundToInt() - scrollState.value, 0) }
                     .width(1.5.dp)
                     .fillMaxHeight()
                     .background(guideColor)
@@ -1427,7 +1480,7 @@ private fun DraggableLayerPill(
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = formatClipSeconds(durationUs),
+                text = remember(durationUs) { formatClipSeconds(durationUs) },
                 color = Color.White.copy(alpha = 0.72f),
                 fontSize = 10.sp,
                 lineHeight = 12.sp,
@@ -1516,6 +1569,7 @@ private fun LayerTrimHandle(
 
 @Composable
 private fun TimelineRuler(
+    window: IntRange,
     totalDurationUs: Long,
     pxPerSec: Float,
     minLabelSpacingPx: Float,
@@ -1536,10 +1590,12 @@ private fun TimelineRuler(
             minLabelSpacingPx = minLabelSpacingPx,
         )
         val minorStepUs = (majorStepUs / 4L).coerceAtLeast(1L)
-        val maxUs = totalDurationUs + majorStepUs
+        val maxUs = minOf(totalDurationUs + majorStepUs,
+            TimelineGeometry.pxToTimeUs(window.last.toFloat(), pxPerSec) + majorStepUs)
         val baselineY = size.height
 
-        var tickUs = 0L
+        val leftUs = TimelineGeometry.pxToTimeUs(window.first.toFloat(), pxPerSec)
+        var tickUs = (leftUs / majorStepUs - 1).coerceAtLeast(0L) * majorStepUs
         while (tickUs <= maxUs) {
             val x = TimelineGeometry.timeUsToPx(tickUs, pxPerSec)
             if (x > size.width + 40f) break
@@ -1575,6 +1631,8 @@ private fun TimelineRuler(
 
 @Composable
 private fun FilmstripClipItem(
+    window: IntRange,
+    leftPx: Float,
     playhead: Long,
     clip: VideoClip,
     originalClip: VideoClip,
@@ -1606,8 +1664,11 @@ private fun FilmstripClipItem(
                 )
                 .clickable(onClick = onClick),
         ) {
-            Row(modifier = Modifier.fillMaxSize()) {
-                for (index in 0 until tileCount) {
+            val widthPx = with(LocalDensity.current) { clipWidthDp.toPx() }
+            val tiles = TimelineGeometry.visibleTiles(window, leftPx, widthPx, tileCount)
+            val tileWidth = clipWidthDp / tileCount
+            for (index in tiles) {
+                key(index) {
                     val fraction = if (tileCount == 1) 0f else index.toFloat() / tileCount.toFloat()
                     val sourceTimeUs = clip.trimStartUs + (clip.trimmedDurationUs * fraction).toLong()
                     FilmstripTile(
@@ -1615,7 +1676,8 @@ private fun FilmstripClipItem(
                         timestampUs = sourceTimeUs,
                         thumbnailExtractor = thumbnailExtractor,
                         modifier = Modifier
-                            .weight(1f)
+                            .offset(x = tileWidth * index)
+                            .width(tileWidth + with(LocalDensity.current) { 1.toDp() })
                             .fillMaxHeight(),
                     )
                 }
@@ -1635,7 +1697,7 @@ private fun FilmstripClipItem(
                     .padding(horizontal = 4.dp, vertical = 1.dp),
             ) {
                 Text(
-                    text = formatClipSeconds(clip.trimmedDurationUs),
+                    text = remember(clip.trimmedDurationUs) { formatClipSeconds(clip.trimmedDurationUs) },
                     color = Color.White,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Medium,

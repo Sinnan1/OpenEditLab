@@ -17,8 +17,29 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+
+        create("benchmark") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".benchmark"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+        }
+
+        create("capture") {
+            initWith(getByName("benchmark"))
+            isMinifyEnabled = false
+            isShrinkResources = false
+        }
+    }
+
+    sourceSets.getByName("capture").apply {
+        manifest.srcFile("src/benchmark/AndroidManifest.xml")
+        java.srcDir("src/benchmark/java")
+        assets.srcDir("src/benchmark/assets")
     }
 
     compileOptions {
@@ -42,6 +63,7 @@ dependencies {
     implementation(project(":feature:projects"))
     implementation(project(":feature:editor"))
 
+    implementation("androidx.profileinstaller:profileinstaller:1.4.0")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

@@ -1,5 +1,12 @@
 package com.yourorg.appname.feature.editor
 
+import com.yourorg.appname.core.engine.PreviewSettings
+import com.yourorg.appname.core.engine.PreviewQuality
+import com.yourorg.appname.core.engine.devicePreviewBudget
+import com.yourorg.appname.core.engine.PreviewProxies
+import kotlinx.coroutines.flow.first
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.animation.core.animateFloatAsState
@@ -271,7 +278,7 @@ fun EditorShellScreen(
     )
 
     val isPlaying by previewController.isPlaying.collectAsStateWithLifecycle()
-    val currentPositionUs by previewController.currentPositionUs.collectAsStateWithLifecycle()
+    val playbackPosition = previewController.currentPositionUs.collectAsStateWithLifecycle()
     val playbackError by previewController.playbackError.collectAsStateWithLifecycle()
     val exportState by exportManager.state.collectAsStateWithLifecycle()
 
@@ -288,7 +295,13 @@ fun EditorShellScreen(
     var showOpacityDrawer by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
     var liveOverlayPreview by remember { mutableStateOf<ImageOverlay?>(null) }
-    val displayedPositionUs = scrubPositionUs ?: currentPositionUs
+    // Read the clock only where it is displayed, or at the moment an edit is applied.
+    val displayedPositionUs by remember(playbackPosition) {
+        derivedStateOf { scrubPositionUs ?: playbackPosition.value }
+    }
+    val transportSeconds by remember(playbackPosition) {
+        derivedStateOf { displayedPositionUs / 1_000_000L }
+    }
     var studio by remember { mutableStateOf<StudioTab?>(null) }
     fun finishStudio(commit: Boolean) {
         if (studio == null) return
@@ -675,21 +688,73 @@ fun EditorShellScreen(
     // Recompile Media3 Composition only when structural video/audio/ratio changes.
     // In preview, OverlayEffect is always attached with live providers, so adding/editing
     // overlays, text, lyrics, streaming cues, sliders, or video transforms never rebuilds the player.
+    val proxies = remember(context) { PreviewProxies(context) }
+    var previewFiles by remember(projectId) { mutableStateOf(emptyMap<String, String>()) }
+    var proxyFailed by remember(projectId) { mutableStateOf(false) }
+    var foreground by remember { mutableStateOf(true) }
+    val sources = remember(project?.videoClips, project?.imageOverlays) {
+        val layers = project?.imageOverlays.orEmpty().mapNotNull { layer ->
+            val video = layer.video ?: return@mapNotNull null
+            VideoClip(layer.id, layer.sourceUri, video.durationUs, width = video.width,
+                height = video.height, hasAudio = false)
+        }
+        (project?.videoClips.orEmpty() + layers).distinctBy { it.sourceUri }
+    }
+    val quality = remember(projectId) { PreviewSettings(context).quality }
+    var budget by remember(quality) { mutableStateOf(devicePreviewBudget(context, quality, false)) }
+    var previewEdge by remember(quality) { mutableStateOf(budget.edge) }
+    LaunchedEffect(foreground, quality) {
+        while (foreground) {
+            budget = devicePreviewBudget(context, quality, previewController.slowSeeks)
+            kotlinx.coroutines.delay(5000L)
+        }
+    }
+    LaunchedEffect(budget.edge, foreground, showExportSheet) {
+        if (!foreground || showExportSheet || previewEdge == budget.edge) return@LaunchedEffect
+        do {
+            snapshotFlow { !isPlaying && scrubPositionUs == null }.first { it }
+            kotlinx.coroutines.delay(1200L)
+        } while (isPlaying || scrubPositionUs != null)
+        previewEdge = budget.edge
+    }
+    val scrubFrames = remember(project, previewFiles, budget.cacheMb) { ScrubCache(budget.cacheMb, project) }
+    val canBridge = budget.allowBackgroundWork && foreground && !showExportSheet && uiState.streamingLyricCues.isEmpty() &&
+        !showAdjustDrawer && !showEffectsDrawer && liveVideoTransformPreview == null
+    val latestPreviewFiles = rememberUpdatedState(previewFiles)
+    LaunchedEffect(sources.map { it.sourceUri }, showExportSheet, foreground, proxyFailed, budget.allowBackgroundWork) {
+        if (!foreground || showExportSheet || proxyFailed || !budget.allowBackgroundWork ||
+            quality == PreviewQuality.HIGH) return@LaunchedEffect
+        val ready = previewFiles.filterKeys { uri -> sources.any { it.sourceUri == uri } }.toMutableMap()
+        for (clip in sources) {
+            if (clip.sourceUri in ready) continue
+            val uri = proxies.prepare(clip, ready.values) ?: continue
+            ready[clip.sourceUri] = uri
+            // Activate the main source without waiting for every picture-in-picture file.
+            do {
+                snapshotFlow { !isPlaying && scrubPositionUs == null }.first { it }
+                kotlinx.coroutines.delay(450)
+            } while (isPlaying || scrubPositionUs != null)
+            previewFiles = ready.toMap()
+        }
+        if (ready != previewFiles) previewFiles = ready.toMap()
+    }
     val compositionBuildKey = remember(
+        previewFiles,
         project?.aspectRatio,
         project?.videoClips,
         project?.audioClips,
     ) {
-        project?.let { p -> CompositionBuildKey.fromProject(p) }
+        project?.let { p -> CompositionBuildKey.fromProject(p.previewCopy(previewFiles)) }
     }
     var lastAppliedBuildKey by remember(previewController) {
         mutableStateOf<CompositionBuildKey?>(null)
     }
 
-    LaunchedEffect(compositionBuildKey) {
+    var appliedEdge by remember(previewController) { mutableStateOf(0) }
+    LaunchedEffect(compositionBuildKey, previewEdge) {
         val currentProject = project ?: return@LaunchedEffect
         val key = compositionBuildKey ?: return@LaunchedEffect
-        if (key == lastAppliedBuildKey) return@LaunchedEffect
+        if (key == lastAppliedBuildKey && appliedEdge == previewEdge) return@LaunchedEffect
 
         currentProject.videoClips.forEach { clip ->
             liveAdjustmentHolders.getOrPut(clip.id) {
@@ -706,8 +771,8 @@ fun EditorShellScreen(
         }
         runCatching {
             val composition = compositionCompiler.compile(
-                project = currentProject,
-                targetShortEdgePx = CompositionCompiler.DEFAULT_PREVIEW_SHORT_EDGE_PX,
+                project = currentProject.previewCopy(previewFiles),
+                targetShortEdgePx = previewEdge,
                 liveAdjustmentLookup = { clipId ->
                     liveAdjustmentHolders[clipId]?.provider()
                 },
@@ -720,11 +785,12 @@ fun EditorShellScreen(
                 overlayBitmapCache = resolvedOverlayCache,
                 fontRegistry = resolvedFontRegistry,
                 liveImageOverlaysProvider = {
-                    liveOverlayTransformHolder.applyTo(latestImageOverlays.value)
+                    liveOverlayTransformHolder.applyTo(latestImageOverlays.value).previewLayers(latestPreviewFiles.value)
                 },
                 liveTextOverlaysProvider = {
                     liveTextTransformHolder.applyTo(latestTextOverlays.value)
                 },
+
                 liveLyricCuesProvider = { latestLyricCues.value },
                 liveLyricStyleProvider = { latestLyricStyle.value },
             )
@@ -736,6 +802,7 @@ fun EditorShellScreen(
                 seekPositionUs = liveSeekUs,
                 totalDurationUs = currentProject.totalDurationUs,
             )
+            appliedEdge = previewEdge
             lastAppliedBuildKey = key
         }.onFailure { error ->
             viewModel.showSnackbar(
@@ -784,10 +851,12 @@ fun EditorShellScreen(
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        foreground = true
         viewModel.refreshModelStatus()
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        foreground = false
         previewController.pause()
         viewModel.flushSave()
     }
@@ -806,6 +875,11 @@ fun EditorShellScreen(
 
     LaunchedEffect(playbackError) {
         val message = playbackError ?: return@LaunchedEffect
+        if (previewFiles.isNotEmpty()) {
+            proxyFailed = true
+            previewFiles = emptyMap()
+            return@LaunchedEffect
+        }
         snackbarHostState.showSnackbar(message)
     }
 
@@ -843,7 +917,7 @@ fun EditorShellScreen(
                 onExportClick = ::openExportAndStart,
             )
 
-            val activeOverlayForTransform = remember(selectedImageOverlay, liveOverlayPreview, displayedPositionUs) {
+            val activeOverlayForTransform = (liveOverlayPreview ?: selectedImageOverlay)?.let {
                 val base = liveOverlayPreview?.takeIf { it.id == selectedImageOverlay?.id }
                     ?: selectedImageOverlay
                 if (base != null && displayedPositionUs in base.startUs until base.endUs) {
@@ -852,7 +926,7 @@ fun EditorShellScreen(
                     null
                 }
             }
-            val activeTextForTransform = remember(selectedTextOverlay, liveTextPreview, displayedPositionUs) {
+            val activeTextForTransform = (liveTextPreview ?: selectedTextOverlay)?.let {
                 val base = liveTextPreview?.takeIf { it.id == selectedTextOverlay?.id }
                     ?: selectedTextOverlay
                 if (base != null && displayedPositionUs in base.startUs until base.endUs) {
@@ -876,21 +950,19 @@ fun EditorShellScreen(
                 }
             }
 
-            val activeVideoClipForTransform = remember(
-                project?.videoClips,
-                selectedClip,
-                displayedPositionUs,
-            ) {
-                val clip = selectedClip ?: return@remember null
-                val startUs = TimelineOperations.clipStartPositionUs(project ?: return@remember null, clip.id)
-                    ?: return@remember null
-                val endUs = startUs + clip.trimmedDurationUs
-                if (displayedPositionUs in startUs until endUs) clip else null
+            val activeVideoClipForTransform = selectedClip?.takeIf {
+                displayedPositionUs in clipStart until clipStart + it.trimmedDurationUs
             }
 
             // 2. Preview Viewport (weight 1f) — SURFACE_TYPE_SURFACE_VIEW required by CompositionPlayer
             // Lyrics & styled text are now rendered by Media3 OverlayEffect directly on the GPU surface.
             EditorPreviewViewport(
+                scrubBridge = {
+                    if (project != null && canBridge) {
+                        ProxyPreview(project, previewFiles, scrubFrames, resolvedOverlayCache, resolvedFontRegistry,
+                            previewController.player, { playbackPosition.value }, { scrubPositionUs }, isPlaying)
+                    }
+                },
                 motionControls = {
                     if (motion != null && studio == null && curveDraft == null && !showTextEditorDrawer && !showOpacityDrawer &&
                         !showAdjustDrawer && !showEffectsDrawer && !showVolumeDrawer && !isFullscreenPreview) {
@@ -986,7 +1058,7 @@ fun EditorShellScreen(
 
             // 3. Mid Transport Row (44dp)
             EditorTransportBar(
-                currentPositionUs = displayedPositionUs,
+                currentPositionUs = transportSeconds * 1_000_000L,
                 totalDurationUs = totalDurationUs,
                 isPlaying = isPlaying,
                 hasClips = hasClips,
@@ -1275,7 +1347,7 @@ fun EditorShellScreen(
                         textOverlays = project?.textOverlays.orEmpty(),
                         lyricCues = project?.lyricCues.orEmpty(),
                         selection = uiState.selection,
-                        currentPositionUs = currentPositionUs,
+                        playbackPosition = playbackPosition,
                         totalDurationUs = totalDurationUs,
                         isPlaying = isPlaying,
                         isImporting = uiState.isImporting,
@@ -1293,6 +1365,11 @@ fun EditorShellScreen(
                         },
                         onPausePlayback = previewController::pause,
                         onSeekToUs = previewController::seekToUs,
+                        onPreviewScrub = { timeUs ->
+                            if (!canBridge || scrubFrames.get(timeUs) == null) previewController.previewScrub(timeUs)
+                        },
+                        onSettleScrub = previewController::settleScrub,
+                        onEndScrubbing = previewController::endScrubbing,
                         onScrubPositionChanged = { scrubPositionUs = it },
                         onSelectClip = viewModel::onSelectClip,
                         onSelectAudioClip = viewModel::onSelectAudioClip,
@@ -1563,6 +1640,7 @@ private fun EditorTopBar(
 @OptIn(UnstableApi::class)
 @Composable
 private fun EditorPreviewViewport(
+    scrubBridge: @Composable () -> Unit,
     motionControls: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit,
     aspectRatio: AspectRatio,
     hasClips: Boolean,
@@ -1625,6 +1703,7 @@ private fun EditorPreviewViewport(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
+                scrubBridge()
 
                 val canvasWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
                 val canvasHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
@@ -1996,11 +2075,13 @@ private fun EditorTransportBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = androidx.compose.ui.text.buildAnnotatedString {
-                append(formatDurationUs(currentPositionUs))
-                pushStyle(androidx.compose.ui.text.SpanStyle(color = EditorTextMuted))
-                append(" / " + formatDurationUs(totalDurationUs))
-                pop()
+            text = remember(currentPositionUs / 1_000_000L, totalDurationUs / 1_000_000L) {
+                androidx.compose.ui.text.buildAnnotatedString {
+                    append(formatDurationUs(currentPositionUs))
+                    pushStyle(androidx.compose.ui.text.SpanStyle(color = EditorTextMuted))
+                    append(" / " + formatDurationUs(totalDurationUs))
+                    pop()
+                }
             },
             color = if (isPlaying) EditorAccent else EditorTextPrimary,
             maxLines = 1,

@@ -69,29 +69,31 @@ internal fun audioWaveform(
         }
     }
     if (data.isEmpty() || duration <= 0) return Modifier
-    return Modifier.drawBehind {
-        val step = 2.dp.toPx()
-        val mid = size.height - 6.dp.toPx()
-        val ink = Color(0xff60ebc3).copy(alpha = if (muted) .25f else .9f)
-        val pxPerUs = size.width / duration
-        for ((start, peaks) in data) {
-            var i = ((origin - start).coerceAtLeast(0L) / 10_000L).toInt()
-            while (i < peaks.size && start + i * 10_000L < end) {
-                val t = start + i * 10_000L
-                val x = ((t - origin) * pxPerUs).coerceAtLeast(0f)
-                var peak = 0f
-                var energy = 0f
-                val first = i
-                do {
-                    val amplitude = peaks[i++]
-                    peak = maxOf(peak, amplitude)
-                    energy += amplitude * amplitude
-                } while (i < peaks.size && start + i * 10_000L < end &&
-                    (start + i * 10_000L - t)*pxPerUs < step)
-                // Preserve short attacks while distinguishing sustained sound from gaps.
-                val strength = .35f * peak + .65f * sqrt(energy / (i-first))
-                val h = strength * 4.dp.toPx()
-                drawLine(ink, Offset(x,mid-h), Offset(x,mid+h), 1.35.dp.toPx(), StrokeCap.Round)
+    return remember(data, origin, end, duration, muted) {
+        Modifier.drawBehind {
+            val step = 2.dp.toPx()
+            val mid = size.height - 6.dp.toPx()
+            val ink = Color(0xff60ebc3).copy(alpha = if (muted) .25f else .9f)
+            val pxPerUs = size.width / duration
+            for ((start, peaks) in data) {
+                var i = ((origin - start).coerceAtLeast(0L) / 10_000L).toInt()
+                while (i < peaks.size && start + i * 10_000L < end) {
+                    val t = start + i * 10_000L
+                    val x = ((t - origin) * pxPerUs).coerceAtLeast(0f)
+                    var peak = 0f
+                    var energy = 0f
+                    val first = i
+                    do {
+                        val amplitude = peaks[i++]
+                        peak = maxOf(peak, amplitude)
+                        energy += amplitude * amplitude
+                    } while (i < peaks.size && start + i * 10_000L < end &&
+                        (start + i * 10_000L - t)*pxPerUs < step)
+                    // Preserve short attacks while distinguishing sustained sound from gaps.
+                    val strength = .35f * peak + .65f * sqrt(energy / (i-first))
+                    val h = strength * 4.dp.toPx()
+                    drawLine(ink, Offset(x,mid-h), Offset(x,mid+h), 1.35.dp.toPx(), StrokeCap.Round)
+                }
             }
         }
     }
