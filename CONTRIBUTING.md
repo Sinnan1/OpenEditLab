@@ -4,6 +4,8 @@ Start with the [build guide](docs/build.md) and [module map](docs/architecture.m
 
 ## Testing
 
+For user-facing work, add an entry under [Unreleased](CHANGELOG.md). For a new version, start with the [version plan](.github/ISSUE_TEMPLATE/version_plan.md) and follow the [release process](docs/releases.md).
+
 Run these from the repository root after setting up the native checkout.
 
 ```sh

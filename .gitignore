@@ -25,6 +25,16 @@ captures/
 # Keystores and signing
 *.jks
 *.keystore
+*.p12
+*.pfx
+*.key
+*.pem
+*.apk.sha256
+*.idsig
+keystore.properties
+signing.properties
+.env
+.env.*
 
 # Logs and temporary files
 *.log

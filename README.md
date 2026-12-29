@@ -42,6 +42,8 @@ Open **OpenEdit Lab → New project**, pick a canvas and add a video. Keep the o
 
 ## Project status
 
+See the [changelog](CHANGELOG.md) for completed work and the [roadmap](ROADMAP.md) for proposed milestones. The first signed APK is still in preparation.
+
 - Preview quality adapts to device resources. On slower phones start with **Settings → Preview quality → Performance**. A lower preview resolution doesn't reduce the export preset.
 - The main video lane sets the duration. Photos go on overlay lanes. Hardware decoder limits can affect simultaneous video layers.
 - Review generated captions before sharing. Music, overlapping voices and short clips can affect timing and recognition.
@@ -49,6 +51,6 @@ Open **OpenEdit Lab → New project**, pick a canvas and add a video. Keep the o
 
 ## Development and licensing
 
-Read the [module map](docs/architecture.md), [testing guide](CONTRIBUTING.md#testing) and [device benchmarks](benchmark/README.md). Report problems with a minimal project made from non-sensitive media. See [security reporting](SECURITY.md) for private issues.
+Read the [module map](docs/architecture.md), [testing guide](CONTRIBUTING.md#testing), [device benchmarks](benchmark/README.md) and [release process](docs/releases.md). Report problems with a minimal project made from non-sensitive media. See [security reporting](SECURITY.md) for private issues.
 
 OpenEdit Lab is distributed under the [Apache License 2.0](LICENSE). Fonts, the native speech engine and other dependencies retain their [own licenses](THIRD_PARTY_LICENSES.md).
