@@ -1,5 +1,7 @@
 package com.yourorg.appname.feature.editor
 
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -320,6 +322,7 @@ fun EditorShellScreen(
     BackHandler(onBack = ::exitEditor)
     BackHandler(enabled = studio != null) { finishStudio(false) }
     BackHandler(enabled = curveDraft != null) { finishCurve(false) }
+    BackHandler(enabled = isFullscreenPreview) { isFullscreenPreview = false }
 
     val pickFontLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -827,8 +830,10 @@ fun EditorShellScreen(
                 saveStatus = uiState.saveStatus,
                 exportPreset = uiState.exportPreset,
                 hasClips = hasClips,
+                isFullscreen = isFullscreenPreview,
                 onClose = {
                     when {
+                        isFullscreenPreview -> isFullscreenPreview = false
                         curveDraft != null -> finishCurve(false)
                         studio != null -> finishStudio(false)
                         else -> exitEditor()
@@ -966,6 +971,18 @@ fun EditorShellScreen(
                     .weight(1f)
                     .clipToBounds(),
             )
+
+            if (isFullscreenPreview && totalDurationUs > 0L) {
+                ToolSlider(
+                    value = (displayedPositionUs.toDouble() / totalDurationUs).toFloat().coerceIn(0f, 1f),
+                    onValueChange = { fraction ->
+                        if (isPlaying) previewController.pause()
+                        previewController.seekToUs((fraction.toDouble() * totalDurationUs).toLong())
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
+                        .semantics { contentDescription = "Preview position" },
+                )
+            }
 
             // 3. Mid Transport Row (44dp)
             EditorTransportBar(
@@ -1440,6 +1457,7 @@ private fun EditorTopBar(
     saveStatus: SaveStatus,
     exportPreset: ExportPreset,
     hasClips: Boolean,
+    isFullscreen: Boolean,
     onClose: () -> Unit,
     onToggleResolution: () -> Unit,
     onExportClick: () -> Unit,
@@ -1448,13 +1466,14 @@ private fun EditorTopBar(
         modifier = Modifier
             .fillMaxWidth()
             .height(48.dp)
+            .background(Brush.verticalGradient(listOf(EditorDockBg, EditorCanvas)))
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onClose) {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = "Save draft and go back",
+                contentDescription = if (isFullscreen) "Return to timeline" else "Save draft and go back",
                 tint = EditorTextPrimary,
             )
         }
@@ -1491,18 +1510,19 @@ private fun EditorTopBar(
 
         Surface(
             modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
+                .clip(RoundedCornerShape(10.dp))
                 .clickable(role = Role.Button, onClickLabel = "Change resolution", onClick = onToggleResolution),
-            shape = RoundedCornerShape(6.dp),
+            shape = RoundedCornerShape(10.dp),
             color = EditorSurface,
             border = BorderStroke(1.dp, EditorBorder),
         ) {
             Text(
                 text = exportPreset.label,
                 color = EditorTextPrimary,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                maxLines = 1,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
             )
         }
 
@@ -1510,13 +1530,16 @@ private fun EditorTopBar(
 
         Surface(
             modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RoundedCornerShape(10.dp))
                 .clickable(role = Role.Button, onClick = onExportClick),
-            shape = RoundedCornerShape(8.dp),
-            color = if (hasClips) EditorAccent else EditorAccent.copy(alpha = 0.45f),
+            shape = RoundedCornerShape(10.dp),
+            color = Color.Transparent,
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .background(Brush.horizontalGradient(listOf(Color(0xFF5CE5FF), EditorAccent)),
+                        alpha = if (hasClips) 1f else 0.45f)
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
@@ -1588,6 +1611,10 @@ private fun EditorPreviewViewport(
                 LaunchedEffect(constraints.maxWidth, constraints.maxHeight) {
                     withFrameNanos { }
                     previewController.refreshCurrentFrameThrottled()
+                    // SurfaceHolder can publish its new buffer after Compose's layout frame.
+                    // A subsequent resize cancels this trailing refresh.
+                    kotlinx.coroutines.delay(120)
+                    previewController.refreshCurrentFrame()
                 }
                 // Keying PlayerSurface by aspectRatio forces clean SurfaceHolder recreation when
                 // cycling 16:9 / 1:1 / 9:16 so framing never gets stuck in a corner while paused.
@@ -1964,7 +1991,7 @@ private fun EditorTransportBar(
         modifier = Modifier
             .fillMaxWidth()
             .height(44.dp)
-            .background(EditorCanvas)
+            .background(Brush.verticalGradient(listOf(EditorCanvas, EditorDockBg)))
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1975,20 +2002,34 @@ private fun EditorTransportBar(
                 append(" / " + formatDurationUs(totalDurationUs))
                 pop()
             },
-            color = if (hasClips) EditorTextPrimary else EditorTextMuted,
+            color = if (isPlaying) EditorAccent else EditorTextPrimary,
+            maxLines = 1,
+            fontWeight = FontWeight.SemiBold,
             fontSize = 12.sp,
             fontFamily = FontFamily.Monospace,
             modifier = Modifier.weight(1f),
         )
 
-        IconButton(onClick = onTogglePlayPause, enabled = hasClips) {
+        val interaction = remember { MutableInteractionSource() }
+        val pressed by interaction.collectIsPressedAsState()
+        val scale by animateFloatAsState(if (pressed) 0.9f else 1f, tween(100), label = "Play press")
+        val playFill by animateColorAsState(
+            when {
+                !hasClips -> EditorSurface
+                isPlaying -> EditorAccent
+                else -> EditorTextPrimary
+            }, tween(150), label = "Playback state",
+        )
+        IconButton(onClick = onTogglePlayPause, enabled = hasClips, interactionSource = interaction) {
             Icon(
                 imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                 contentDescription = if (isPlaying) "Pause" else "Play",
                 tint = if (hasClips) EditorOnAccent else EditorTextDisabled,
-                modifier = Modifier.size(34.dp)
-                    .background(if (hasClips) EditorTextPrimary else EditorSurface,
-                        androidx.compose.foundation.shape.CircleShape).padding(5.dp),
+                modifier = Modifier.size(42.dp)
+                    .graphicsLayer { scaleX = scale; scaleY = scale }
+                    .background(playFill.copy(alpha = 0.14f), CircleShape)
+                    .padding(4.dp)
+                    .background(playFill, CircleShape).padding(5.dp),
             )
         }
 
@@ -2010,7 +2051,7 @@ private fun EditorTransportBar(
                     onUndo()
                 },
                 enabled = canUndo,
-                modifier = Modifier.size(36.dp),
+                modifier = Modifier.size(36.dp, 44.dp),
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.Undo,
@@ -2025,7 +2066,7 @@ private fun EditorTransportBar(
                     onRedo()
                 },
                 enabled = canRedo,
-                modifier = Modifier.size(36.dp),
+                modifier = Modifier.size(36.dp, 44.dp),
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.Redo,
@@ -2034,12 +2075,15 @@ private fun EditorTransportBar(
                     modifier = Modifier.size(20.dp),
                 )
             }
-            IconButton(onClick = onToggleFullscreen, enabled = hasClips, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onToggleFullscreen, enabled = hasClips, modifier = Modifier.size(36.dp, 44.dp)) {
                 Icon(
                     imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
                     contentDescription = if (isFullscreen) "Exit fullscreen" else "Fullscreen preview",
-                    tint = if (hasClips) EditorTextPrimary else EditorTextDisabled,
-                    modifier = Modifier.size(20.dp),
+                    tint = if (isFullscreen) EditorAccent else if (hasClips) EditorTextPrimary else EditorTextDisabled,
+                    modifier = Modifier.size(32.dp)
+                        .background(if (isFullscreen) EditorAccent.copy(alpha = 0.14f) else EditorSurface,
+                            RoundedCornerShape(10.dp))
+                        .padding(5.dp),
                 )
             }
         }
