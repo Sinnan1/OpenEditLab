@@ -39,7 +39,7 @@ import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.NearMe
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -99,17 +99,17 @@ private val TimelineRulerTick = Color(0xFF5E7088)
 private val TimelineRulerLabel = Color(0xFFABBAD0)
 private val TimelineHandleColor = Color.White
 private val TimelineHandleGrip = Color(0xFF18181D)
-private val OverlayPillBg = Color(0xFF3E316E)
-private val OverlayPillBorder = Color(0xFF9F8CFF)
-private val TextPillBg = Color(0xFF5A3714)
-private val TextPillBorder = Color(0xFFFFA94D)
-private val LyricPillBg = Color(0xFF0E3F4B)
-private val LyricPillBorder = Color(0xFF00D1FF)
-private val AudioPillBg = Color(0xFF124438)
-private val AudioPillBorder = Color(0xFF1FD6A0)
+private val OverlayPillBg = Color(0xFF392F65)
+private val OverlayPillBorder = Color(0xFFA994FF)
+private val TextPillBg = Color(0xFF593718)
+private val TextPillBorder = Color(0xFFFFB35D)
+private val LyricPillBg = Color(0xFF103E54)
+private val LyricPillBorder = Color(0xFF54CCFF)
+private val AudioPillBg = Color(0xFF103C36)
+private val AudioPillBorder = Color(0xFF49DCB2)
 private val BeatDotYellow = Color(0xFFFFD43B)
 private val BeatDotHalo = Color(0xCC0A0A0C)
-private val RailToggleOff = Color(0xFF6E6E78)
+
 private val RailToggleBg = Color(0xE614141A)
 
 private val RULER_HEIGHT = 24.dp
@@ -541,6 +541,7 @@ fun FilmstripTimeline(
                                 val widthDp = with(density) { layout.widthPx.coerceAtLeast(24f).toDp() }
 
                                 FilmstripClipItem(
+                                    playhead = currentPositionUs - layout.startUs,
                                     clip = layout.clip,
                                     originalClip = originalClip,
                                     isSelected = isSelected,
@@ -680,6 +681,7 @@ fun FilmstripTimeline(
                             DraggableLayerPill(
                                 id = overlay.id,
                                 motion = overlay.motion(),
+                                playhead = currentPositionUs,
                                 label = overlay.displayName,
                                 durationUs = (displayEndUs - displayStartUs).coerceAtLeast(0L),
                                 icon = if (overlay.video != null) Icons.Rounded.Videocam else Icons.Rounded.Image,
@@ -797,6 +799,7 @@ fun FilmstripTimeline(
                             DraggableLayerPill(
                                 id = textOverlay.id,
                                 motion = textOverlay.motion(),
+                                playhead = currentPositionUs,
                                 label = textOverlay.text.ifBlank { "Text" },
                                 durationUs = (displayEndUs - displayStartUs).coerceAtLeast(0L),
                                 icon = Icons.Rounded.TextFields,
@@ -967,7 +970,15 @@ fun FilmstripTimeline(
                                         .height(LAYER_LANE_HEIGHT)
                                         .zIndex(if (isSelected) 2f else 0f),
                                 ) {
+                                    val sourceStart = displayTrimStartUs + (clampedAudio.first - displayTimelineStartUs)
+                                    val wave = audioWaveform(
+                                        audioClip.sourceUri, audioClip.sourceDurationUs, sourceStart, visibleDurationUs,
+                                        sourceStart + TimelineGeometry.pxToTimeUs(scrollState.value.toFloat(), pxPerSec) - clampedAudio.first,
+                                        TimelineGeometry.pxToTimeUs(with(density) { halfViewportDp.toPx() }, pxPerSec) + 500_000L,
+                                        audioClip.volume <= .001f,
+                                    )
                                     DraggableLayerPill(
+                                        waveform = wave,
                                         id = audioClip.id,
                                         label = audioClip.displayName,
                                         durationUs = displayDurationUs,
@@ -1240,23 +1251,25 @@ fun FilmstripTimeline(
             )
         }
 
-        // Compact Snap & Link rail toggle pills pinned neatly in top-right ruler header area
+        // Fade scrolling ticks into a fixed, opaque control area.
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = 2.dp, end = 6.dp)
-                .zIndex(12f),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                .zIndex(12f)
+                .background(Brush.horizontalGradient(
+                    0f to TimelineBg.copy(alpha = 0f),
+                    0.12f to TimelineBg,
+                ))
+                .padding(start = 16.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TimelineRailTogglePill(
-                icon = Icons.Rounded.NearMe,
+            TimelineRailToggle(
                 label = "Snap",
                 enabled = isSnapEnabled,
                 onClick = onToggleSnap,
             )
-            TimelineRailTogglePill(
-                icon = Icons.Rounded.Link,
+            Spacer(Modifier.width(1.dp).height(12.dp).background(TimelineBorder))
+            TimelineRailToggle(
                 label = "Link",
                 enabled = isTrackLinkEnabled,
                 onClick = onToggleTrackLink,
@@ -1273,8 +1286,8 @@ fun FilmstripTimeline(
         ) {
             Box(
                 modifier = Modifier
-                    .size(width = 8.dp, height = 4.dp)
-                    .background(Color.White, RoundedCornerShape(bottomStart = 2.dp, bottomEnd = 2.dp)),
+                    .size(width = 11.dp, height = 5.dp)
+                    .background(Color.White, RoundedCornerShape(bottomStart = 4.dp, bottomEnd = 4.dp)),
             )
             Box(
                 modifier = Modifier
@@ -1287,38 +1300,38 @@ fun FilmstripTimeline(
 }
 
 @Composable
-private fun TimelineRailTogglePill(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+private fun TimelineRailToggle(
     label: String,
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    val tint = if (enabled) TimelineAccent else RailToggleOff
-    val borderColor = if (enabled) TimelineAccent.copy(alpha = 0.7f) else TimelineBorder
-    Row(
+    val tint = if (enabled) TimelineAccent else TimelineRulerLabel
+    Box(
         modifier = Modifier
-            .height(20.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(RailToggleBg)
-            .border(1.dp, borderColor, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+            .width(50.dp)
+            .height(RULER_HEIGHT + 6.dp)
+            .toggleable(
+                value = enabled,
+                role = androidx.compose.ui.semantics.Role.Switch,
+                onValueChange = { onClick() },
+            ),
+        contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = tint,
-            modifier = Modifier.size(11.dp),
-        )
         Text(
             text = label,
             color = tint,
-            fontSize = 9.sp,
-            fontWeight = if (enabled) FontWeight.SemiBold else FontWeight.Medium,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
         )
+        if (enabled) {
+            Spacer(
+                Modifier.align(Alignment.BottomCenter)
+                    .padding(bottom = 2.dp)
+                    .width(18.dp).height(2.dp)
+                    .background(tint, RoundedCornerShape(1.dp)),
+            )
+        }
     }
 }
 
@@ -1340,6 +1353,8 @@ private fun DraggableLayerPill(
     onTrimDragEnd: () -> Unit,
     onDragCancel: () -> Unit,
     motion: MotionTrack? = null,
+    playhead: Long? = null,
+    waveform: Modifier? = null,
     modifier: Modifier = Modifier,
 ) {
     val latestPxPerSec by rememberUpdatedState(pxPerSec)
@@ -1357,7 +1372,10 @@ private fun DraggableLayerPill(
             modifier = Modifier
                 .fillMaxSize()
                 .clip(pillShape)
-                .background(bgColor)
+                .background(Brush.verticalGradient(listOf(
+                    androidx.compose.ui.graphics.lerp(bgColor, Color.White, if (isSelected) .14f else .055f),
+                    bgColor, androidx.compose.ui.graphics.lerp(bgColor, Color.Black, .19f))))
+                .then(waveform ?: Modifier)
                 .border(
                     width = if (isSelected) 2.dp else 1.dp,
                     color = if (isSelected) TimelineAccent else borderColor,
@@ -1386,7 +1404,8 @@ private fun DraggableLayerPill(
                         Modifier
                     },
                 )
-                .padding(horizontal = if (isSelected) 14.dp else 6.dp),
+                .padding(horizontal = if (isSelected) 14.dp else 6.dp)
+                .padding(bottom = if (waveform != null) 9.dp else 0.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -1400,7 +1419,8 @@ private fun DraggableLayerPill(
                 text = label,
                 color = Color.White,
                 fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
+                lineHeight = 13.sp,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
@@ -1410,12 +1430,13 @@ private fun DraggableLayerPill(
                 text = formatClipSeconds(durationUs),
                 color = Color.White.copy(alpha = 0.72f),
                 fontSize = 10.sp,
+                lineHeight = 12.sp,
                 fontFamily = FontFamily.Monospace,
                 maxLines = 1,
             )
         }
 
-        motion?.let { KeyMarkers(it) }
+        motion?.let { KeyMarkers(it, playhead.takeIf { isSelected }) }
         if (isSelected) {
             LayerTrimHandle(
                 edge = TrimEdge.LEFT,
@@ -1486,9 +1507,9 @@ private fun LayerTrimHandle(
     ) {
         Box(
             modifier = Modifier
-                .width(2.dp)
-                .height(12.dp)
-                .background(TimelineHandleGrip, RoundedCornerShape(1.dp)),
+                .width(2.5.dp)
+                .height(14.dp)
+                .background(TimelineHandleGrip, RoundedCornerShape(2.dp)),
         )
     }
 }
@@ -1514,7 +1535,7 @@ private fun TimelineRuler(
             pxPerSec = pxPerSec,
             minLabelSpacingPx = minLabelSpacingPx,
         )
-        val minorStepUs = majorStepUs / 2L
+        val minorStepUs = (majorStepUs / 4L).coerceAtLeast(1L)
         val maxUs = totalDurationUs + majorStepUs
         val baselineY = size.height
 
@@ -1524,12 +1545,16 @@ private fun TimelineRuler(
             if (x > size.width + 40f) break
 
             val isMajor = tickUs % majorStepUs == 0L
-            val tickHeight = if (isMajor) 10.dp.toPx() else 5.dp.toPx()
+            val tickHeight = when {
+                isMajor -> 9.dp
+                tickUs % (majorStepUs / 2L) == 0L -> 5.dp
+                else -> 3.dp
+            }.toPx()
             drawLine(
-                color = TimelineRulerTick,
+                color = if (isMajor) TimelineRulerLabel else TimelineRulerTick,
                 start = Offset(x, baselineY - tickHeight),
                 end = Offset(x, baselineY),
-                strokeWidth = if (isMajor) 1.5f else 1f,
+                strokeWidth = if (isMajor) 1.dp.toPx() else .65.dp.toPx(),
             )
 
             if (isMajor) {
@@ -1550,6 +1575,7 @@ private fun TimelineRuler(
 
 @Composable
 private fun FilmstripClipItem(
+    playhead: Long,
     clip: VideoClip,
     originalClip: VideoClip,
     isSelected: Boolean,
@@ -1639,7 +1665,7 @@ private fun FilmstripClipItem(
             }
         }
 
-        KeyMarkers(clip.motion(0L))
+        KeyMarkers(clip.motion(0L), playhead.takeIf { isSelected })
         // Left & right drag-to-trim handles (visible when selected)
         if (isSelected) {
             TrimHandle(
@@ -1735,7 +1761,7 @@ private fun TrimHandle(
             Box(
                 modifier = Modifier
                     .width(3.dp)
-                    .height(20.dp)
+                    .height(23.dp)
                     .background(TimelineHandleGrip, RoundedCornerShape(2.dp)),
             )
         }

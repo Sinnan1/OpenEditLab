@@ -9,6 +9,23 @@ import org.junit.Test
 
 class TimelineGeometryTest {
 
+    @Test
+    fun waveformPreservesNegativeTransientsAndPartialBins() {
+        val pcm = FloatArray(321)
+        pcm[159] = -.85f
+        pcm[160] = .15f
+        pcm[320] = 2f
+        assertEquals(listOf(.85f,.15f,1f), waveformPeaks(pcm).toList())
+        assertTrue(waveformPeaks(floatArrayOf()).isEmpty())
+    }
+
+    @Test
+    fun waveformWindowsRespectTrimAndExcludeOffscreenChunks() {
+        assertEquals(0L..0L, waveformWindows(0,16_000_000,4_000_000,4_000_000))
+        assertEquals(1L..2L, waveformWindows(8_000_000,17_000_000,16_000_000,9_000_000))
+        assertTrue(waveformWindows(0,2_000_000,6_000_000,1_000_000).isEmpty())
+    }
+
     private fun clip(
         id: String,
         sourceDurationUs: Long = 5_000_000L,

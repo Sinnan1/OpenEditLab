@@ -1,5 +1,8 @@
 package com.yourorg.appname.feature.editor
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import com.yourorg.appname.core.model.*
 import android.app.ActivityManager
 import android.content.Context
@@ -2266,9 +2269,9 @@ private fun EditorToolDock(
 
                 BottomToolbarMode.ROOT -> {
                     DockToolItem(icon = Icons.Rounded.ContentCut, label = "Edit", onClick = onEditClick)
-                    DockToolItem(icon = Icons.Rounded.MusicNote, label = "Audio", onClick = onAudioMenuClick)
-                    DockToolItem(icon = Icons.Rounded.TextFields, label = "Text", onClick = onTextMenuClick)
-                    DockToolItem(icon = Icons.Rounded.Image, label = "Overlay", onClick = onOverlayClick)
+                    DockToolItem(Icons.Rounded.MusicNote, "Audio", onAudioMenuClick, Color(0xFF63E3BD))
+                    DockToolItem(Icons.Rounded.TextFields, "Text", onTextMenuClick, Color(0xFFFFBE78))
+                    DockToolItem(Icons.Rounded.Image, "Overlay", onOverlayClick, Color(0xFFB8ABFF))
                     DockToolItem(icon = Icons.Rounded.AutoAwesome, label = "Effects", onClick = onEffectsClick)
                     DockToolItem(
                         icon = Icons.Rounded.AspectRatio,
@@ -2292,12 +2295,16 @@ private fun DockToolItem(
     enabled: Boolean = true,
 ) {
     val haptic = LocalHapticFeedback.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) .9f else 1f, tween(110), label = "Tool press")
     Column(
         modifier = Modifier
             .width(64.dp)
             .fillMaxHeight()
             .clip(RoundedCornerShape(10.dp))
-            .clickable(enabled = enabled, role = Role.Button) {
+            .background(if (pressed) EditorAccent.copy(alpha = .12f) else Color.Transparent)
+            .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
@@ -2309,7 +2316,7 @@ private fun DockToolItem(
             imageVector = icon,
             contentDescription = null,
             tint = if (enabled) tint else EditorTextDisabled,
-            modifier = Modifier.size(22.dp),
+            modifier = Modifier.size(22.dp).graphicsLayer { scaleX = scale; scaleY = scale },
         )
         Spacer(modifier = Modifier.height(4.dp))
         Text(

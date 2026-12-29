@@ -81,12 +81,13 @@ internal fun KeyframeControls(track: MotionTrack, us: Long, modifier: Modifier,
 }
 
 @Composable
-internal fun BoxScope.KeyMarkers(track: MotionTrack) {
+internal fun BoxScope.KeyMarkers(track: MotionTrack, playhead: Long?) {
     if (track.times.isEmpty()) return
     Canvas(Modifier.matchParentSize().zIndex(5f)) {
-        val radius = 4.dp.toPx()
-        val y = size.height - radius - 3.dp.toPx()
+        val active = playhead?.let(track::current)
         for (time in track.times) {
+            val radius = if (time == active) 5.5.dp.toPx() else 4.dp.toPx()
+            val y = size.height - radius - 3.dp.toPx()
             val x = (size.width * (time-track.start)/(track.end-track.start))
                 .coerceIn(radius, maxOf(radius,size.width-radius))
             val diamond = Path().apply {
@@ -97,7 +98,7 @@ internal fun BoxScope.KeyMarkers(track: MotionTrack) {
                 close()
             }
             drawPath(diamond,Color.Black,style = Stroke(2.dp.toPx()))
-            drawPath(diamond,KeyAccent)
+            drawPath(diamond, if (time == active) Color(0xFFFFCF58) else KeyAccent)
         }
     }
 }
