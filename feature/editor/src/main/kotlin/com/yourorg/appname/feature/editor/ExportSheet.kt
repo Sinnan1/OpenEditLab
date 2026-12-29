@@ -129,7 +129,7 @@ fun ExportSheet(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Keep Studio open until the video is saved.",
+                        text = "Keep OpenEdit Lab open until the video is saved.",
                         color = ExportTextMuted,
                         fontSize = 13.sp,
                     )

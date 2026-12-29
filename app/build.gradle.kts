@@ -56,6 +56,11 @@ android {
     }
 }
 
+// Keep development projects and benchmark fixtures in their existing sandboxes.
+androidComponents.onVariants(androidComponents.selector().withBuildType("release")) { variant ->
+    variant.applicationId.set("org.openeditlab.editor")
+}
+
 dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:engine"))

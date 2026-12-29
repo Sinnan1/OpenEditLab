@@ -121,7 +121,7 @@ fun ProjectsScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     StudioMark()
                     Spacer(Modifier.width(10.dp))
-                    Text("Studio", color = ProjectsTextPrimary, fontSize = 25.sp,
+                    Text("OpenEdit Lab", color = ProjectsTextPrimary, fontSize = 25.sp,
                         fontWeight = FontWeight.Bold, letterSpacing = (-0.8).sp)
                 }
                 IconButton(onClick = onOpenSettings) {

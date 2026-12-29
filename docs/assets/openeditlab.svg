@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="512" height="512" role="img" aria-label="OpenEdit Lab">
+  <rect width="108" height="108" rx="25" fill="#09131E"/>
+  <g transform="translate(54 54) scale(1.38) translate(-54 -54)">
+    <path fill="#71F5D7" d="M34,31 Q34,24 41,28 L63,41 L34,69 Z"/>
+    <path fill="#39C8FF" d="M34,77 L69,44 L81,51 Q86,54 81,57 L41,80 Q35,83 34,77 Z"/>
+  </g>
+</svg>

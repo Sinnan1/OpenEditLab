@@ -26,7 +26,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "APP_NAME"
+rootProject.name = "OpenEditLab"
 
 include(":app")
 include(":core:model")

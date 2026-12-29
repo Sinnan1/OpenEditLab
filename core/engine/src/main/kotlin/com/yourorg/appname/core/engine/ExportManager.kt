@@ -59,7 +59,7 @@ sealed interface ExportState {
  * Hardware-accelerated H.264/AAC MP4 exporter wrapping Media3 [Transformer].
  *
  * Exports to a temp file in `cacheDir/exports/`, then publishes the completed
- * video to `MediaStore` under `Movies/APP_NAME/` (API 29+) or app-external
+ * video to `MediaStore` under `Movies/OpenEdit Lab/` (API 29+) or app-external
  * Movies storage (API 26-28).
  */
 @OptIn(UnstableApi::class)
@@ -293,12 +293,12 @@ class ExportManager(context: Context) {
             .replace(Regex("[^a-zA-Z0-9_-]+"), "_")
             .trim('_')
             .take(32)
-        return cleaned.ifBlank { "APP_NAME" }
+        return cleaned.ifBlank { "OpenEdit Lab" }
     }
 
     companion object {
         private const val EXPORTS_DIR_NAME = "exports"
-        private const val GALLERY_SUBDIR = "APP_NAME"
+        private const val GALLERY_SUBDIR = "OpenEdit Lab"
         private const val PROGRESS_POLL_INTERVAL_MS = 100L
     }
 }

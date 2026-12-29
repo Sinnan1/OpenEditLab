@@ -27,14 +27,11 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun StudioMark() {
-    Canvas(Modifier.size(28.dp)) {
-        val w = size.width
-        repeat(3) { i ->
-            val x = w*(.23f + i*.31f)
-            drawLine(listOf(Color(0xff70f5de), Color(0xff36cffc), Color(0xff879aff))[i],
-                Offset(x,w*.15f), Offset(x-w*.16f,w*.85f), w*.2f, StrokeCap.Round)
-        }
-    }
+    Image(
+        painter = androidx.compose.ui.res.painterResource(R.drawable.openeditlab_mark),
+        contentDescription = null,
+        modifier = Modifier.size(28.dp),
+    )
 }
 
 @Composable

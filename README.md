@@ -1,31 +1,54 @@
-# APP_NAME
+<p align="center"><img src="docs/assets/openeditlab.svg" width="104" alt=""></p>
 
-Open-source, offline-first Android video editor built with Kotlin, Jetpack Compose, and AndroidX Media3.
+<h1 align="center">OpenEdit Lab</h1>
+<p align="center"><em>Create freely. Edit privately.</em></p>
 
-- **Application ID:** `com.yourorg.appname`
-- **License:** Apache License 2.0
-- **Privacy & F-Droid:** Fully offline with zero Google Play Services, Firebase, or analytics SDKs.
+<p align="center"><strong>A timeline video editor for Android with on-device bilingual captions.</strong></p>
+<p align="center">Android 8.0+ · ARM64 · Kotlin and Compose · Apache 2.0</p>
 
-## Modules
+Trim a sequence, layer a second video, time text to a beat and export an MP4 on your phone. OpenEdit Lab works offline with local media. For automatic captions, import a Whisper model or download one once from Settings.
 
-- `:app` — Android application shell (Jetpack Compose + Material 3)
-- `:core:model` — Pure Kotlin JVM domain models (`kotlinx-serialization-json`)
-- `:core:engine` — Media engine library (AndroidX Media3)
-- `:core:shaders` — Video effects/shaders library (`media3-effect`)
-- `:core:lyrics` — Offline native `whisper.cpp` (`v1.9.6`) auto-lyrics engine (NDK + CMake + JNI)
-- `:feature:projects` — Projects feature module (Compose)
-- `:feature:editor` — Editor feature module (Compose)
+<p align="center">
+  <img src="docs/assets/projects.png" width="29%" alt="Projects and New project on the OpenEdit Lab home screen">
+  <img src="docs/assets/editor.png" width="29%" alt="Multitrack editor with picture-in-picture, artwork and a title">
+  <img src="docs/assets/transitions.png" width="29%" alt="Transition picker at a cut">
+</p>
 
-## Setup Native Dependency (`whisper.cpp`)
+**[Start editing](docs/guide.md) · [Build and install](docs/build.md) · [How it works](docs/architecture.md) · [Privacy](PRIVACY.md) · [Contribute](CONTRIBUTING.md)**
 
-Before building, clone `whisper.cpp` `v1.9.6` into `third_party/whisper.cpp`:
+## What you can do
 
-```bash
+| Workflow | Tools |
+| --- | --- |
+| Assemble a cut | Swipe through local videos, pick them in order, split, trim, reorder and preview eight transitions |
+| Compose a frame | Portrait, landscape and square canvases, video and photo overlays, masks, blend modes, chroma key and animated transforms |
+| Edit by ear | Local audio, waveforms, fades, beat markers and magnetic alignment |
+| Add titles and captions | Bundled and imported fonts, animated text, original-language transcription, English translation and stacked bilingual captions |
+| Finish | Color adjustments, effects and 720p or 1080p MP4 export from source media |
+
+## Build from source
+
+This is a **0.1.0 development build**. Use an ARM64 device. The native speech engine is a separate source checkout, even if you don't plan to generate captions. See the [toolchain and Windows instructions](docs/build.md) first.
+
+From the repository root with the Android SDK configured, run the following once for a fresh checkout.
+
+```sh
 git clone --depth 1 --branch v1.9.6 https://github.com/ggml-org/whisper.cpp.git third_party/whisper.cpp
+sh gradlew :app:assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-## Build
+Open **OpenEdit Lab → New project**, pick a canvas and add a video. Keep the original files accessible until you finish the project. Autosave stores an editable timeline and may reference media outside the app.
 
-```bash
-./gradlew :app:assembleDebug
-```
+## Project status
+
+- Preview quality adapts to device resources. On slower phones start with **Settings → Preview quality → Performance**. A lower preview resolution doesn't reduce the export preset.
+- The main video lane sets the duration. Photos go on overlay lanes. Hardware decoder limits can affect simultaneous video layers.
+- Review generated captions before sharing. Music, overlapping voices and short clips can affect timing and recognition.
+- Release builds use `org.openeditlab.editor`. Debug builds retain `com.yourorg.appname` so existing development projects stay accessible. These installs have separate project libraries. See the [publication checklist](docs/build.md#before-a-public-release).
+
+## Development and licensing
+
+Read the [module map](docs/architecture.md), [testing guide](CONTRIBUTING.md#testing) and [device benchmarks](benchmark/README.md). Report problems with a minimal project made from non-sensitive media. See [security reporting](SECURITY.md) for private issues.
+
+OpenEdit Lab is distributed under the [Apache License 2.0](LICENSE). Fonts, the native speech engine and other dependencies retain their [own licenses](THIRD_PARTY_LICENSES.md).
