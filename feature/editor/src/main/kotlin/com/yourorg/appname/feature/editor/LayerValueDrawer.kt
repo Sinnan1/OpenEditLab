@@ -17,8 +17,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -36,10 +34,10 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val DrawerBg = Color(0xFF101014)
-private val DrawerAccent = Color(0xFF00D1FF)
-private val DrawerTextPrimary = Color(0xFFF4F4F7)
-private val DrawerTextMuted = Color(0xFF8A8A98)
+private val DrawerBg = CapCutSheetColors.Background
+private val DrawerAccent = CapCutSheetColors.Accent
+private val DrawerTextPrimary = CapCutSheetColors.TextPrimary
+private val DrawerTextMuted = CapCutSheetColors.TextMuted
 
 /**
  * Compact dark slider drawer shared by Volume (0..200% with Mute toggle) and
@@ -144,12 +142,12 @@ fun LayerValueDrawer(
                             Icons.AutoMirrored.Rounded.VolumeUp
                         },
                         contentDescription = if (isMuted) "Unmute" else "Mute",
-                        tint = if (isMuted) Color(0xFFFF5C5C) else DrawerTextPrimary,
+                        tint = if (isMuted) CapCutSheetColors.Danger else DrawerTextPrimary,
                     )
                 }
             }
 
-            Slider(
+            ToolSlider(
                 value = draftValue,
                 onValueChange = { updated ->
                     val clamped = updated.coerceIn(minValue, maxValue)
@@ -163,11 +161,6 @@ fun LayerValueDrawer(
                     onCommit(draftValue)
                 },
                 valueRange = minValue..maxValue,
-                colors = SliderDefaults.colors(
-                    thumbColor = Color.White,
-                    activeTrackColor = DrawerAccent,
-                    inactiveTrackColor = Color(0xFF282832),
-                ),
                 modifier = Modifier.weight(1f),
             )
         }

@@ -36,8 +36,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -65,13 +63,13 @@ import com.yourorg.appname.core.overlays.FontRegistry
 import com.yourorg.appname.core.overlays.FontSpec
 import kotlin.math.roundToInt
 
-private val TextDrawerBg = Color(0xFF101014)
-private val TextDrawerSurface = Color(0xFF1A1A20)
-private val TextDrawerBorder = Color(0xFF282832)
-private val TextDrawerAccent = Color(0xFF00D1FF)
-private val TextDrawerTextPrimary = Color(0xFFF4F4F7)
-private val TextDrawerTextMuted = Color(0xFF8A8A98)
-private val TextDrawerDanger = Color(0xFFFF5C5C)
+private val TextDrawerBg = CapCutSheetColors.Background
+private val TextDrawerSurface = CapCutSheetColors.Surface
+private val TextDrawerBorder = CapCutSheetColors.Border
+private val TextDrawerAccent = CapCutSheetColors.Accent
+private val TextDrawerTextPrimary = CapCutSheetColors.TextPrimary
+private val TextDrawerTextMuted = CapCutSheetColors.TextMuted
+private val TextDrawerDanger = CapCutSheetColors.Danger
 
 private enum class TextEditorTab(val label: String) {
     TEXT("Text"),
@@ -172,7 +170,7 @@ fun TextEditorDrawer(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .background(if (isSelected) TextDrawerAccent.copy(alpha = 0.18f) else Color.Transparent)
+                            .background(toolSelectionColor(isSelected, Color.Transparent, TextDrawerAccent))
                             .border(
                                 width = 1.dp,
                                 color = if (isSelected) TextDrawerAccent else Color.Transparent,
@@ -195,7 +193,7 @@ fun TextEditorDrawer(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f, fill = false),
+                .weight(1f, fill = false).padding(top = 6.dp),
         ) {
             when (activeTab) {
                 TextEditorTab.TEXT -> {
@@ -335,7 +333,7 @@ fun TextEditorDrawer(
                                     modifier = Modifier
                                         .height(54.dp)
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(if (selected) TextDrawerAccent.copy(alpha = 0.18f) else TextDrawerSurface)
+                                        .background(toolSelectionColor(selected, TextDrawerSurface, TextDrawerAccent))
                                         .border(
                                             width = if (selected) 1.5.dp else 1.dp,
                                             color = if (selected) TextDrawerAccent else TextDrawerBorder,
@@ -596,7 +594,7 @@ fun TextEditorDrawer(
                                     modifier = Modifier
                                         .weight(1f)
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(if (selected) TextDrawerAccent.copy(alpha = 0.2f) else TextDrawerSurface)
+                                        .background(toolSelectionColor(selected, TextDrawerSurface, TextDrawerAccent))
                                         .border(
                                             width = if (selected) 1.5.dp else 1.dp,
                                             color = if (selected) TextDrawerAccent else TextDrawerBorder,
@@ -666,7 +664,7 @@ private fun FormatIconToggle(
         modifier = Modifier
             .size(34.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(if (active) TextDrawerAccent.copy(alpha = 0.2f) else TextDrawerSurface)
+            .background(toolSelectionColor(active, TextDrawerSurface, TextDrawerAccent))
             .border(
                 width = 1.dp,
                 color = if (active) TextDrawerAccent else TextDrawerBorder,
@@ -693,7 +691,7 @@ private fun StyleToggleChip(
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(if (active) TextDrawerAccent.copy(alpha = 0.18f) else TextDrawerSurface)
+            .background(toolSelectionColor(active, TextDrawerSurface, TextDrawerAccent))
             .border(
                 width = 1.dp,
                 color = if (active) TextDrawerAccent else TextDrawerBorder,
@@ -730,16 +728,11 @@ private fun CompactSliderRow(
             fontSize = 11.sp,
             modifier = Modifier.width(50.dp),
         )
-        Slider(
+        ToolSlider(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onValueChange,
             onValueChangeFinished = onValueChangeFinished,
             valueRange = range,
-            colors = SliderDefaults.colors(
-                thumbColor = Color.White,
-                activeTrackColor = TextDrawerAccent,
-                inactiveTrackColor = TextDrawerBorder,
-            ),
             modifier = Modifier.weight(1f),
         )
         Text(

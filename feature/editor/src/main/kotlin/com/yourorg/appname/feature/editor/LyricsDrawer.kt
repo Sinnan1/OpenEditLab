@@ -76,14 +76,14 @@ import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private val LyricsDrawerBg = Color(0xFF101014)
-private val LyricsSurface = Color(0xFF1A1A22)
-private val LyricsBorder = Color(0xFF282832)
-private val LyricsAccent = Color(0xFF00D1FF)
-private val LyricsOnAccent = Color(0xFF061318)
-private val LyricsTextPrimary = Color(0xFFF4F4F7)
-private val LyricsTextMuted = Color(0xFFABAEBB)
-private val LyricsDanger = Color(0xFFFF5C5C)
+private val LyricsDrawerBg = CapCutSheetColors.Background
+private val LyricsSurface = CapCutSheetColors.Surface
+private val LyricsBorder = CapCutSheetColors.Border
+private val LyricsAccent = CapCutSheetColors.Accent
+private val LyricsOnAccent = CapCutSheetColors.OnAccent
+private val LyricsTextPrimary = CapCutSheetColors.TextPrimary
+private val LyricsTextMuted = CapCutSheetColors.TextMuted
+private val LyricsDanger = CapCutSheetColors.Danger
 
 private data class LanguageOption(val code: String, val label: String)
 

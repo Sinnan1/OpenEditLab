@@ -31,14 +31,14 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 internal enum class StudioTab { Mask, Blend, Chroma }
-private val Cyan = Color(0xff00d1ff)
+private val Cyan = CapCutSheetColors.Accent
 
 @Composable
 private fun Choice(label: String, active: Boolean, tab: Boolean = false, action: () -> Unit) {
     Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
         .clip(RoundedCornerShape(10.dp))
         .selectable(active, role = if (tab) Role.Tab else Role.Button, onClick = action)
-        .background(if (active) Cyan.copy(alpha = .12f) else Color.Transparent)
+        .background(toolSelectionColor(active, Color.Transparent, Cyan))
         .padding(horizontal = if (tab) 12.dp else 10.dp), contentAlignment = Alignment.Center) {
         Text(label, fontSize = 13.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
             color = if (active) Cyan else Color.White)
@@ -50,7 +50,7 @@ private fun Choice(label: String, active: Boolean, tab: Boolean = false, action:
 private fun Tile(label: String, active: Boolean, modifier: Modifier, action: () -> Unit,
                  preview: @Composable () -> Unit) {
     val edge = RoundedCornerShape(10.dp)
-    Column(modifier.clip(edge).background(if (active) Cyan.copy(alpha = .12f) else Color(0xff202028))
+    Column(modifier.clip(edge).background(toolSelectionColor(active, CapCutSheetColors.Surface, Cyan))
         .then(if (active) Modifier.border(1.dp, Cyan, edge) else Modifier)
         .selectable(active, role = Role.RadioButton, onClick = action)
         .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -106,7 +106,7 @@ private fun MaskChoices(fx: OverlayStyle, update: (OverlayStyle) -> Unit) {
     LaunchedEffect(Unit) {
         scroll.scrollTo(with(density) { (72.dp * (fx.mask.ordinal - 2).coerceAtLeast(0)).roundToPx() })
     }
-    Row(Modifier.fillMaxWidth().scrollHints(scroll, Color(0xff101014)).horizontalScroll(scroll),
+    Row(Modifier.fillMaxWidth().scrollHints(scroll, CapCutSheetColors.Background).horizontalScroll(scroll),
         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         MaskShape.entries.forEach { shape ->
             val active = shape == fx.mask
@@ -163,8 +163,8 @@ private fun Level(label: String, value: Float, range: ClosedFloatingPointRange<F
                   change: (Float) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.width(74.dp), color = Color.White, fontSize = 13.sp)
-        Slider(value, change, Modifier.weight(1f).semantics { contentDescription = label },
-            valueRange = range, colors = SliderDefaults.colors(thumbColor = Cyan, activeTrackColor = Cyan))
+        ToolSlider(value, change, Modifier.weight(1f).semantics { contentDescription = label },
+            valueRange = range)
         val number = if (range.start < 0) "${value.roundToInt()}°" else "${(100*value).roundToInt()}%"
         Text(number, Modifier.width(46.dp), color = Cyan, fontSize = 12.sp)
     }
@@ -180,7 +180,7 @@ internal fun OverlayStudio(
         StudioTab.entries.forEach { Choice(it.name, it == tab, tab = true) { select(it) } }
     }, onDone = done, maxBodyHeight = 262.dp) {
         val scroll = key(tab) { rememberScrollState() }
-        Column(Modifier.height(252.dp).verticalScroll(scroll)) {
+        Column(Modifier.height(252.dp).verticalScroll(scroll).padding(top = 8.dp)) {
             when (tab) {
                 StudioTab.Mask -> {
                     MaskChoices(fx, update)

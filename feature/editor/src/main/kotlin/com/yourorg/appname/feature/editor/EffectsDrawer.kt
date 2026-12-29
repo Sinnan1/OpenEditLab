@@ -32,8 +32,6 @@ import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -59,13 +57,13 @@ import com.yourorg.appname.core.shaders.BuiltInEffectRegistry
 import com.yourorg.appname.core.shaders.ShaderEffectSpec
 import kotlin.math.roundToInt
 
-private val EffectsDrawerBg = Color(0xFF101014)
-private val EffectsSurface = Color(0xFF1A1A22)
-private val EffectsBorder = Color(0xFF282832)
-private val EffectsAccent = Color(0xFF00D1FF)
-private val EffectsTextPrimary = Color(0xFFF4F4F7)
-private val EffectsTextMuted = Color(0xFF8A8A98)
-private val EffectsDanger = Color(0xFFFF5C5C)
+private val EffectsDrawerBg = CapCutSheetColors.Background
+private val EffectsSurface = CapCutSheetColors.Surface
+private val EffectsBorder = CapCutSheetColors.Border
+private val EffectsAccent = CapCutSheetColors.Accent
+private val EffectsTextPrimary = CapCutSheetColors.TextPrimary
+private val EffectsTextMuted = CapCutSheetColors.TextMuted
+private val EffectsDanger = CapCutSheetColors.Danger
 
 @Composable
 fun EffectsDrawer(
@@ -159,7 +157,7 @@ fun EffectsDrawer(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.width(38.dp),
                 )
-                Slider(
+                ToolSlider(
                     value = draftIntensity,
                     onValueChange = { value ->
                         draftIntensity = value
@@ -169,11 +167,6 @@ fun EffectsDrawer(
                         onCommitIntensity(activeNode.effectId, draftIntensity)
                     },
                     valueRange = 0f..1f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = Color.White,
-                        activeTrackColor = EffectsAccent,
-                        inactiveTrackColor = EffectsBorder,
-                    ),
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(

@@ -23,8 +23,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -48,12 +46,12 @@ import com.yourorg.appname.core.overlays.FontRegistry
 import com.yourorg.appname.core.overlays.FontSpec
 import kotlin.math.roundToInt
 
-private val LyricStyleBg = Color(0xFF101014)
-private val LyricStyleSurface = Color(0xFF1A1A20)
-private val LyricStyleBorder = Color(0xFF282832)
-private val LyricStyleAccent = Color(0xFF00D1FF)
-private val LyricStyleTextPrimary = Color(0xFFF4F4F7)
-private val LyricStyleTextMuted = Color(0xFF8A8A98)
+private val LyricStyleBg = CapCutSheetColors.Background
+private val LyricStyleSurface = CapCutSheetColors.Surface
+private val LyricStyleBorder = CapCutSheetColors.Border
+private val LyricStyleAccent = CapCutSheetColors.Accent
+private val LyricStyleTextPrimary = CapCutSheetColors.TextPrimary
+private val LyricStyleTextMuted = CapCutSheetColors.TextMuted
 
 @Composable
 private fun LyricEffectChip(
@@ -64,7 +62,7 @@ private fun LyricEffectChip(
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
-            .background(if (active) LyricStyleAccent.copy(alpha = 0.18f) else LyricStyleSurface)
+            .background(toolSelectionColor(active, LyricStyleSurface, LyricStyleAccent))
             .border(
                 width = 1.dp,
                 color = if (active) LyricStyleAccent else LyricStyleBorder,
@@ -149,7 +147,7 @@ fun LyricStyleDrawer(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(if (selected) LyricStyleAccent.copy(alpha = 0.2f) else Color.Transparent)
+                                .background(toolSelectionColor(selected, Color.Transparent, LyricStyleAccent))
                                 .border(
                                     width = if (selected) 1.dp else 0.dp,
                                     color = if (selected) LyricStyleAccent else Color.Transparent,
@@ -186,7 +184,7 @@ fun LyricStyleDrawer(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
-                            .background(if (selected) LyricStyleAccent.copy(alpha = 0.2f) else LyricStyleSurface)
+                            .background(toolSelectionColor(selected, LyricStyleSurface, LyricStyleAccent))
                             .border(
                                 width = if (selected) 1.5.dp else 1.dp,
                                 color = if (selected) LyricStyleAccent else LyricStyleBorder,
@@ -223,7 +221,7 @@ fun LyricStyleDrawer(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .background(if (selected) LyricStyleAccent.copy(alpha = 0.18f) else LyricStyleSurface)
+                            .background(toolSelectionColor(selected, LyricStyleSurface, LyricStyleAccent))
                             .border(
                                 width = 1.dp,
                                 color = if (selected) LyricStyleAccent else LyricStyleBorder,
@@ -336,16 +334,11 @@ fun LyricStyleDrawer(
                     fontSize = 11.sp,
                     modifier = Modifier.width(56.dp),
                 )
-                Slider(
+                ToolSlider(
                     value = draft.textSizeSp.coerceIn(14f, 56f),
                     onValueChange = { updateStyle(draft.copy(textSizeSp = it)) },
                     onValueChangeFinished = { onCommit(draft) },
                     valueRange = 14f..56f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = Color.White,
-                        activeTrackColor = LyricStyleAccent,
-                        inactiveTrackColor = LyricStyleBorder,
-                    ),
                     modifier = Modifier.weight(1f),
                 )
                 Text(
@@ -369,16 +362,11 @@ fun LyricStyleDrawer(
                         fontSize = 11.sp,
                         modifier = Modifier.width(56.dp),
                     )
-                    Slider(
+                    ToolSlider(
                         value = draft.translationFontScale.coerceIn(0.55f, 1.10f),
                         onValueChange = { updateStyle(draft.copy(translationFontScale = it)) },
                         onValueChangeFinished = { onCommit(draft) },
                         valueRange = 0.55f..1.10f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = Color.White,
-                            activeTrackColor = LyricStyleAccent,
-                            inactiveTrackColor = LyricStyleBorder,
-                        ),
                         modifier = Modifier.weight(1f),
                     )
                     Text(
@@ -402,16 +390,11 @@ fun LyricStyleDrawer(
                     fontSize = 11.sp,
                     modifier = Modifier.width(56.dp),
                 )
-                Slider(
+                ToolSlider(
                     value = draft.yNorm.coerceIn(0.10f, 0.92f),
                     onValueChange = { updateStyle(draft.copy(yNorm = it)) },
                     onValueChangeFinished = { onCommit(draft) },
                     valueRange = 0.10f..0.92f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = Color.White,
-                        activeTrackColor = LyricStyleAccent,
-                        inactiveTrackColor = LyricStyleBorder,
-                    ),
                     modifier = Modifier.weight(1f),
                 )
                 Text(

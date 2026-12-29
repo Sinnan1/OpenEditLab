@@ -12,8 +12,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -32,11 +30,11 @@ import com.yourorg.appname.core.model.AudioClip
 import java.util.Locale
 import kotlin.math.roundToLong
 
-private val OffsetDrawerBg = Color(0xFF101014)
-private val OffsetDrawerAccent = Color(0xFF00D1FF)
-private val OffsetDrawerTrack = Color(0xFF282832)
-private val OffsetDrawerTextPrimary = Color(0xFFF4F4F7)
-private val OffsetDrawerTextMuted = Color(0xFF8A8A98)
+private val OffsetDrawerBg = CapCutSheetColors.Background
+private val OffsetDrawerAccent = CapCutSheetColors.Accent
+private val OffsetDrawerTrack = CapCutSheetColors.Border
+private val OffsetDrawerTextPrimary = CapCutSheetColors.TextPrimary
+private val OffsetDrawerTextMuted = CapCutSheetColors.TextMuted
 
 /**
  * Compact dark studio drawer for slipping which part of a longer audio track
@@ -124,7 +122,7 @@ fun AudioStartOffsetDrawer(
         Spacer(modifier = Modifier.height(8.dp))
 
         if (maxSlipStartUs > 0L) {
-            Slider(
+            ToolSlider(
                 value = draftStartUs.toFloat(),
                 onValueChange = { raw ->
                     draftStartUs = raw.roundToLong().coerceIn(0L, maxSlipStartUs)
@@ -133,11 +131,6 @@ fun AudioStartOffsetDrawer(
                     onCommit(draftStartUs)
                 },
                 valueRange = 0f..maxSlipStartUs.toFloat(),
-                colors = SliderDefaults.colors(
-                    thumbColor = Color.White,
-                    activeTrackColor = OffsetDrawerAccent,
-                    inactiveTrackColor = OffsetDrawerTrack,
-                ),
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(

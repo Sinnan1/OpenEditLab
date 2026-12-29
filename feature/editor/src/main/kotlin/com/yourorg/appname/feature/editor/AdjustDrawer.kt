@@ -26,8 +26,6 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Thermostat
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -48,11 +46,11 @@ import com.yourorg.appname.core.model.AdjustmentParams
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val AdjustDrawerBg = Color(0xFF101014)
-private val AdjustBorder = Color(0xFF282832)
-private val AdjustAccent = Color(0xFF00D1FF)
-private val AdjustTextPrimary = Color(0xFFF4F4F7)
-private val AdjustTextMuted = Color(0xFF8A8A98)
+private val AdjustDrawerBg = CapCutSheetColors.Background
+private val AdjustBorder = CapCutSheetColors.Border
+private val AdjustAccent = CapCutSheetColors.Accent
+private val AdjustTextPrimary = CapCutSheetColors.TextPrimary
+private val AdjustTextMuted = CapCutSheetColors.TextMuted
 
 private enum class AdjustmentField(
     val label: String,
@@ -130,7 +128,7 @@ fun AdjustDrawer(
         Spacer(modifier = Modifier.height(8.dp))
 
         // Slider mapped -100..100 (or 0..100 for Vignette)
-        Slider(
+        ToolSlider(
             value = activeValue,
             onValueChange = { newValue ->
                 val snapped = if (abs(newValue) < 0.015f) 0f else newValue
@@ -142,11 +140,6 @@ fun AdjustDrawer(
                 onCommit(draftParams)
             },
             valueRange = activeField.minValue..activeField.maxValue,
-            colors = SliderDefaults.colors(
-                thumbColor = Color.White,
-                activeTrackColor = AdjustAccent,
-                inactiveTrackColor = AdjustBorder,
-            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 4.dp),

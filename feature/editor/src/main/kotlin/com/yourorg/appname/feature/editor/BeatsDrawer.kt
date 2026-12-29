@@ -49,13 +49,13 @@ import com.yourorg.appname.core.model.TimelineOperations
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val BeatsDrawerBg = Color(0xFF101014)
-private val BeatsSurface = Color(0xFF1A1A22)
-private val BeatsBorder = Color(0xFF282832)
+private val BeatsDrawerBg = CapCutSheetColors.Background
+private val BeatsSurface = CapCutSheetColors.Surface
+private val BeatsBorder = CapCutSheetColors.Border
 private val BeatsAccent = Color(0xFFFFD43B) // CapCut beat dot yellow
 private val BeatsOnAccent = Color(0xFF1A1400)
-private val BeatsTextPrimary = Color(0xFFF4F4F7)
-private val BeatsTextMuted = Color(0xFF8A8A98)
+private val BeatsTextPrimary = CapCutSheetColors.TextPrimary
+private val BeatsTextMuted = CapCutSheetColors.TextMuted
 
 /**
  * CapCut-style Beat Detection & Manual Beat Marker drawer for a selected [AudioClip].
@@ -151,7 +151,7 @@ fun BeatsDrawer(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(if (selected) BeatsAccent.copy(alpha = 0.2f) else Color.Transparent)
+                        .background(toolSelectionColor(selected, Color.Transparent, BeatsAccent))
                         .border(
                             width = if (selected) 1.dp else 0.dp,
                             color = if (selected) BeatsAccent else Color.Transparent,
