@@ -286,6 +286,7 @@ fun EditorShellScreen(
 
     val isPlaying by previewController.isPlaying.collectAsStateWithLifecycle()
     val playbackPosition = previewController.currentPositionUs.collectAsStateWithLifecycle()
+    val waiting by previewController.waiting.collectAsStateWithLifecycle()
     val playbackError by previewController.playbackError.collectAsStateWithLifecycle()
     val exportState by exportManager.state.collectAsStateWithLifecycle()
 
@@ -819,10 +820,16 @@ fun EditorShellScreen(
     }
 
     var appliedEdge by remember(previewController) { mutableStateOf(0) }
-    LaunchedEffect(compositionBuildKey, previewEdge) {
+    var retryPreview by remember { mutableStateOf(0) }
+    var handledRetry by remember { mutableStateOf(0) }
+    var buildFailed by remember { mutableStateOf(false) }
+    LaunchedEffect(compositionBuildKey, previewEdge, retryPreview) {
         val currentProject = project ?: return@LaunchedEffect
         val key = compositionBuildKey ?: return@LaunchedEffect
-        if (key == lastAppliedBuildKey && appliedEdge == previewEdge) return@LaunchedEffect
+        val retryRequested = retryPreview != handledRetry
+        handledRetry = retryPreview
+        if (!retryRequested && !buildFailed && key == lastAppliedBuildKey && appliedEdge == previewEdge) return@LaunchedEffect
+        val resumePlayback = retryRequested || (playbackError == null && previewController.player.playWhenReady)
 
         currentProject.videoClips.forEach { clip ->
             liveAdjustmentHolders.getOrPut(clip.id) {
@@ -874,10 +881,12 @@ fun EditorShellScreen(
             )
             appliedEdge = previewEdge
             lastAppliedBuildKey = key
-        }.onFailure { error ->
-            viewModel.showSnackbar(
-                error.localizedMessage ?: "Failed to prepare video preview",
-            )
+            buildFailed = false
+            if (resumePlayback) previewController.play()
+        }.onFailure {
+            buildFailed = true
+            viewModel.showSnackbar("Preview failed. Tap Play to retry.")
+
         }
     }
 
@@ -957,14 +966,25 @@ fun EditorShellScreen(
         viewModel.clearError()
     }
 
+    LaunchedEffect(waiting) {
+        if (!waiting) return@LaunchedEffect
+        kotlinx.coroutines.delay(12_000)
+        if (previewController.waiting.value && !previewController.player.isPlaying) {
+            previewController.pause()
+            buildFailed = true
+            viewModel.showSnackbar("Preview stalled. Tap Play to retry.")
+        }
+    }
+
     LaunchedEffect(playbackError) {
         val message = playbackError ?: return@LaunchedEffect
         if (previewFiles.isNotEmpty()) {
+            viewModel.showSnackbar("Preview failed. Switching to original media.")
             proxyFailed = true
             previewFiles = emptyMap()
             return@LaunchedEffect
         }
-        snackbarHostState.showSnackbar(message)
+        snackbarHostState.showSnackbar("Preview stopped. Tap Play to retry. $message")
     }
 
     Scaffold(
@@ -1158,6 +1178,7 @@ fun EditorShellScreen(
 
             // 3. Mid Transport Row (44dp)
             EditorTransportBar(
+                waiting = waiting,
                 currentPositionUs = transportSeconds * 1_000_000L,
                 totalDurationUs = totalDurationUs,
                 isPlaying = isPlaying,
@@ -1169,7 +1190,8 @@ fun EditorShellScreen(
                     finishText()
                     finishCurve(true)
                     if (studio != null) finishStudio(true)
-                    previewController.togglePlayPause()
+                    if (buildFailed || playbackError != null) retryPreview++
+                    else previewController.togglePlayPause()
                 },
                 onUndo = { if (studio != null) finishStudio(false) else viewModel.onUndo() },
                 onRedo = { if (studio == null) viewModel.onRedo() },
@@ -2089,6 +2111,7 @@ private fun EditorPreviewViewport(
 
 @Composable
 private fun EditorTransportBar(
+    waiting: Boolean,
     currentPositionUs: Long,
     totalDurationUs: Long,
     isPlaying: Boolean,
@@ -2137,7 +2160,12 @@ private fun EditorTransportBar(
             }, tween(150), label = "Playback state",
         )
         IconButton(onClick = onTogglePlayPause, enabled = hasClips, interactionSource = interaction) {
-            Icon(
+            if (waiting) {
+                androidx.compose.material3.CircularProgressIndicator(
+                    modifier = Modifier.size(22.dp).semantics { contentDescription = "Loading preview. Tap to cancel" },
+                    color = EditorAccent, strokeWidth = 2.dp,
+                )
+            } else Icon(
                 imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                 contentDescription = if (isPlaying) "Pause" else "Play",
                 tint = playTint,

@@ -61,7 +61,16 @@ class PreviewController(context: Context) {
     private val _playbackError = MutableStateFlow<String?>(null)
     val playbackError: StateFlow<String?> = _playbackError.asStateFlow()
 
+    private val _waiting = MutableStateFlow(false)
+    val waiting = _waiting.asStateFlow()
+
     private val listener = object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) {
+            if (isReleased) return
+            _waiting.value = awaitingPlayback(player.playWhenReady, player.isPlaying,
+                player.playbackState == Player.STATE_ENDED, player.playerError != null)
+        }
+
         override fun onIsPlayingChanged(playing: Boolean) {
             if (isReleased) return
             if (playing && compositionPlayer.playbackState == Player.STATE_ENDED) {
@@ -159,7 +168,7 @@ class PreviewController(context: Context) {
 
     fun togglePlayPause() {
         if (isReleased || !hasComposition) return
-        if (_isPlaying.value || compositionPlayer.isPlaying) {
+        if (_isPlaying.value || compositionPlayer.isPlaying || compositionPlayer.playWhenReady) {
             pause()
         } else {
             play()
@@ -178,6 +187,7 @@ class PreviewController(context: Context) {
             compositionPlayer.seekTo(0L)
             _currentPositionUs.value = 0L
         }
+        if (compositionPlayer.playbackState == Player.STATE_IDLE) compositionPlayer.prepare()
         compositionPlayer.playWhenReady = true
         compositionPlayer.play()
     }
@@ -358,3 +368,6 @@ internal fun scrubFrameUs(positionUs: Long, durationUs: Long): Long =
 
 internal fun needsSettledSeek(targetUs: Long, playerMs: Long, ended: Boolean): Boolean =
     ended || targetUs / 1_000L != playerMs
+
+internal fun awaitingPlayback(requested: Boolean, playing: Boolean, ended: Boolean, failed: Boolean) =
+    requested && !playing && !ended && !failed
