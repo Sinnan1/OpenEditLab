@@ -5,10 +5,10 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-val StudioBackground = Color(0xFF0A0A0C)
-val StudioSurface = Color(0xFF151519)
-val StudioSurfaceVariant = Color(0xFF1D1D23)
-val StudioOutline = Color(0xFF23232A)
+val StudioBackground = Color(0xFF090D14)
+val StudioSurface = Color(0xFF141B26)
+val StudioSurfaceVariant = Color(0xFF1D2635)
+val StudioOutline = Color(0xFF283346)
 val StudioAccent = Color(0xFF00D1FF)
 val StudioOnAccent = Color(0xFF061318)
 val StudioOnBackground = Color(0xFFF4F4F7)

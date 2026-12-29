@@ -89,14 +89,14 @@ import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-private val TimelineBg = Color(0xFF101013)
-private val TimelineSurface = Color(0xFF1A1A20)
+private val TimelineBg = Color(0xFF0C111B)
+private val TimelineSurface = Color(0xFF1C2634)
 private val TimelineTilePlaceholder = Color(0xFF1D1D24)
-private val TimelineBorder = Color(0xFF282832)
+private val TimelineBorder = Color(0xFF303C50)
 private val TimelineAccent = Color(0xFF00D1FF)
-private val TimelineTextMuted = Color(0xFF8A8A98)
-private val TimelineRulerTick = Color(0xFF4A4A55)
-private val TimelineRulerLabel = Color(0xFF7A7A88)
+private val TimelineTextMuted = Color(0xFFA5B3CA)
+private val TimelineRulerTick = Color(0xFF5E7088)
+private val TimelineRulerLabel = Color(0xFFABBAD0)
 private val TimelineHandleColor = Color.White
 private val TimelineHandleGrip = Color(0xFF18181D)
 private val OverlayPillBg = Color(0xFF3E316E)

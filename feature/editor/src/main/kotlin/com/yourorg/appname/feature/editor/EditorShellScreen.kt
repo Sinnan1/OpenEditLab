@@ -168,13 +168,13 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val EditorCanvas = Color(0xFF000000)
-private val EditorDockBg = Color(0xFF0D0D10)
-private val EditorSurface = Color(0xFF1A1A20)
-private val EditorBorder = Color(0xFF282832)
+private val EditorDockBg = Color(0xFF121923)
+private val EditorSurface = Color(0xFF1C2634)
+private val EditorBorder = Color(0xFF303C50)
 private val EditorAccent = Color(0xFF00D1FF)
 private val EditorOnAccent = Color(0xFF061318)
 private val EditorTextPrimary = Color(0xFFF4F4F7)
-private val EditorTextMuted = Color(0xFFABAEBB)
+private val EditorTextMuted = Color(0xFFBCC8DA)
 private val EditorTextDisabled = Color(0xFF686A78)
 private val EditorDanger = Color(0xFFFF5C5C)
 
@@ -1465,8 +1465,8 @@ private fun EditorTopBar(
                 text = title,
                 modifier = Modifier.weight(1f, fill = false),
                 color = EditorTextPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1489,7 +1489,7 @@ private fun EditorTopBar(
         Surface(
             modifier = Modifier
                 .clip(RoundedCornerShape(6.dp))
-                .clickable(onClick = onToggleResolution),
+                .clickable(role = Role.Button, onClickLabel = "Change resolution", onClick = onToggleResolution),
             shape = RoundedCornerShape(6.dp),
             color = EditorSurface,
             border = BorderStroke(1.dp, EditorBorder),
@@ -1508,7 +1508,7 @@ private fun EditorTopBar(
         Surface(
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
-                .clickable(onClick = onExportClick),
+                .clickable(role = Role.Button, onClick = onExportClick),
             shape = RoundedCornerShape(8.dp),
             color = if (hasClips) EditorAccent else EditorAccent.copy(alpha = 0.45f),
         ) {
@@ -1518,7 +1518,7 @@ private fun EditorTopBar(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Upload,
-                    contentDescription = "Export",
+                    contentDescription = null,
                     tint = EditorOnAccent,
                     modifier = Modifier.size(16.dp),
                 )
@@ -1966,7 +1966,12 @@ private fun EditorTransportBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = "${formatDurationUs(currentPositionUs)} / ${formatDurationUs(totalDurationUs)}",
+            text = androidx.compose.ui.text.buildAnnotatedString {
+                append(formatDurationUs(currentPositionUs))
+                pushStyle(androidx.compose.ui.text.SpanStyle(color = EditorTextMuted))
+                append(" / " + formatDurationUs(totalDurationUs))
+                pop()
+            },
             color = if (hasClips) EditorTextPrimary else EditorTextMuted,
             fontSize = 12.sp,
             fontFamily = FontFamily.Monospace,
@@ -1977,8 +1982,10 @@ private fun EditorTransportBar(
             Icon(
                 imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                 contentDescription = if (isPlaying) "Pause" else "Play",
-                tint = if (hasClips) EditorTextPrimary else EditorTextDisabled,
-                modifier = Modifier.size(28.dp),
+                tint = if (hasClips) EditorOnAccent else EditorTextDisabled,
+                modifier = Modifier.size(34.dp)
+                    .background(if (hasClips) EditorTextPrimary else EditorSurface,
+                        androidx.compose.foundation.shape.CircleShape).padding(5.dp),
             )
         }
 
@@ -2077,6 +2084,10 @@ private fun EditorToolDock(
             .fillMaxWidth()
             .height(64.dp)
             .background(EditorDockBg)
+            .drawWithContent {
+                drawContent()
+                drawLine(EditorBorder, Offset.Zero, Offset(size.width, 0f), 1.dp.toPx())
+            }
             .scrollHints(scroll, EditorDockBg)
             .horizontalScroll(scroll)
             .padding(horizontal = 8.dp),
@@ -2305,7 +2316,8 @@ private fun DockToolItem(
             text = label,
             color = if (!enabled) EditorTextDisabled else if (tint == EditorTextPrimary) EditorTextMuted else tint,
             fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
+            lineHeight = 14.sp,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
         )
     }

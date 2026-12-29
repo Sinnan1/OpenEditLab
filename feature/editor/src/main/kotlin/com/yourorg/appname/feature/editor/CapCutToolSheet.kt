@@ -31,13 +31,13 @@ import androidx.compose.ui.unit.sp
 
 /** Shared matte-dark CapCut bottom-sheet chrome colors. */
 internal object CapCutSheetColors {
-    val Background = Color(0xFF121216)
-    val Surface = Color(0xFF1A1A22)
-    val Border = Color(0xFF23232A)
+    val Background = Color(0xFF101722)
+    val Surface = Color(0xFF192230)
+    val Border = Color(0xFF283346)
     val Accent = Color(0xFF00D1FF)
     val OnAccent = Color(0xFF061318)
     val TextPrimary = Color(0xFFF4F4F7)
-    val TextMuted = Color(0xFF8A8A98)
+    val TextMuted = Color(0xFFA5B3CA)
     val Danger = Color(0xFFFF5C5C)
 }
 

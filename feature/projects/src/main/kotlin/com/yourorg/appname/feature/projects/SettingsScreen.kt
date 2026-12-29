@@ -6,7 +6,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -21,7 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -31,8 +37,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -75,13 +80,13 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private val SettingsCanvas = Color(0xFF0A0A0C)
-private val SettingsSurface = Color(0xFF151519)
-private val SettingsBorder = Color(0xFF23232A)
+private val SettingsCanvas = Color(0xFF090D14)
+private val SettingsSurface = Color(0xFF141B26)
+private val SettingsBorder = Color(0xFF283346)
 private val SettingsAccent = Color(0xFF00D1FF)
 private val SettingsOnAccent = Color(0xFF061318)
 private val SettingsTextPrimary = Color(0xFFF4F4F7)
-private val SettingsTextMuted = Color(0xFF8E8E9E)
+private val SettingsTextMuted = Color(0xFFA9B6C9)
 private val SettingsDanger = Color(0xFFFF5C5C)
 
 @Composable
@@ -204,7 +209,7 @@ fun SettingsScreen(
                 Text(
                     text = "Settings",
                     color = SettingsTextPrimary,
-                    fontSize = 18.sp,
+                    fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
                 )
             }
@@ -215,18 +220,11 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 item {
-                    Text(
-                        text = "Offline Speech Models",
-                        color = SettingsTextPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "All transcription runs 100% on-device. Downloads only happen when tapped.",
-                        color = SettingsTextMuted,
-                        fontSize = 12.sp,
-                    )
+                    Text("Speech models", color = SettingsTextPrimary, fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp)
+                    Spacer(Modifier.height(5.dp))
+                    Text("Transcription runs on this device. Download a model or import your own to work offline.",
+                        color = SettingsTextMuted, fontSize = 13.sp, lineHeight = 19.sp)
                 }
 
                 // Built-in model tier cards
@@ -235,7 +233,8 @@ fun SettingsScreen(
                         val installed = installedByTier[tier]
                         val isDownloading = downloadingTier == tier
                         ModelTierCard(
-                            title = tier.displayName,
+                            title = tier.shortLabel,
+                            description = tier.displayName.substringAfter("(", "").removeSuffix(")"),
                             subtitle = if (installed != null) {
                                 formatBytes(installed.sizeBytes)
                             } else {
@@ -301,7 +300,8 @@ fun SettingsScreen(
                             importModelLauncher.launch(arrayOf("application/octet-stream", "*/*"))
                         },
                         border = BorderStroke(1.dp, SettingsBorder),
-                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(13.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.FolderOpen,
@@ -311,7 +311,7 @@ fun SettingsScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Import local .bin model (Offline)",
+                            text = "Import local .bin model",
                             color = SettingsTextPrimary,
                             fontSize = 13.sp,
                         )
@@ -321,9 +321,9 @@ fun SettingsScreen(
                 item {
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "Transcription Performance",
+                        text = "Transcription performance",
                         color = SettingsTextPrimary,
-                        fontSize = 15.sp,
+                        fontSize = 18.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
@@ -340,56 +340,44 @@ fun SettingsScreen(
                             modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text(
-                                text = "CPU Thread Mode",
-                                color = SettingsTextPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
+                            Text("CPU mode", color = SettingsTextPrimary, fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold)
+                            Row(Modifier.fillMaxWidth().background(SettingsCanvas, RoundedCornerShape(14.dp))
+                                .padding(4.dp).selectableGroup()) {
                                 TranscriptionThreadMode.entries.forEach { mode ->
                                     val selected = mode == threadMode
-                                    FilterChip(
-                                        selected = selected,
-                                        onClick = {
+                                    Box(Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
+                                        .background(if (selected) SettingsAccent.copy(alpha = .17f) else Color.Transparent)
+                                        .selectable(selected, role = Role.RadioButton) {
                                             threadMode = mode
                                             preferences.threadMode = mode
-                                        },
-                                        label = { Text(mode.label, fontSize = 12.sp) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            containerColor = SettingsCanvas,
-                                            labelColor = SettingsTextMuted,
-                                            selectedContainerColor = SettingsAccent.copy(alpha = 0.18f),
-                                            selectedLabelColor = SettingsAccent,
-                                        ),
-                                        border = FilterChipDefaults.filterChipBorder(
-                                            enabled = true,
-                                            selected = selected,
-                                            borderColor = SettingsBorder,
-                                            selectedBorderColor = SettingsAccent,
-                                        ),
-                                    )
+                                        }, contentAlignment = Alignment.Center) {
+                                        Text(mode.label.substringBefore(" ("), fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (selected) SettingsAccent else SettingsTextMuted)
+                                    }
                                 }
                             }
+                            Text(when (threadMode) {
+                                TranscriptionThreadMode.AUTO -> "Automatically selects the thread count for this device."
+                                TranscriptionThreadMode.COOL -> "Uses two threads to limit heat and power use."
+                                TranscriptionThreadMode.FAST -> "Uses up to six threads for transcription."
+                            }, color = SettingsTextMuted, fontSize = 12.sp, lineHeight = 17.sp)
+                            HorizontalDivider(color = SettingsBorder)
 
                             PreferenceToggleRow(
-                                title = "Skip silence gaps",
-                                subtitle = "Faster & reduces quiet-gap hallucinations",
+                                title = "Skip silence",
+                                subtitle = "Reduce false captions during quiet gaps.",
                                 checked = skipSilenceGaps,
                                 onCheckedChange = { enabled ->
                                     skipSilenceGaps = enabled
                                     preferences.skipSilenceGaps = enabled
                                 },
                             )
-
+                            HorizontalDivider(color = SettingsBorder)
                             PreferenceToggleRow(
-                                title = "Accurate DTW timestamps",
-                                subtitle = "Slower · disables Flash Attention",
+                                title = "Precise word timing",
+                                subtitle = "Uses slower DTW alignment and turns off Flash Attention.",
                                 checked = useAccurateDtw,
                                 onCheckedChange = { enabled ->
                                     useAccurateDtw = enabled
@@ -419,14 +407,30 @@ private fun ModelTierCard(
     onCancelDownload: () -> Unit,
     onActivate: () -> Unit,
     onDelete: () -> Unit,
+    description: String = "",
 ) {
+    var confirmDelete by remember(title) { mutableStateOf(false) }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            containerColor = SettingsSurface,
+            title = { Text("Delete model?") },
+            text = { Text("Remove $title ($subtitle) from this device? You’ll need to download or import it again to use it.") },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+            confirmButton = {
+                TextButton(onClick = { confirmDelete = false; onDelete() }) {
+                    Text("Delete", color = SettingsDanger)
+                }
+            },
+        )
+    }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
-        color = SettingsSurface,
+        color = if (isActive) Color(0xFF102735) else SettingsSurface,
         border = BorderStroke(
-            width = if (isActive) 1.5.dp else 1.dp,
-            color = if (isActive) SettingsAccent else SettingsBorder,
+            width = 1.dp,
+            color = if (isActive) SettingsAccent.copy(alpha = .65f) else SettingsBorder,
         ),
     ) {
         Column(
@@ -438,38 +442,19 @@ private fun ModelTierCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = title,
-                            color = SettingsTextPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (isRecommended) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = SettingsAccent.copy(alpha = 0.16f),
-                            ) {
-                                Text(
-                                    text = "Recommended",
-                                    color = SettingsAccent,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                )
-                            }
-                        }
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(title, color = SettingsTextPrimary, fontSize = 16.sp, lineHeight = 21.sp,
+                        fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(3.dp))
+                    Text(if (description.isEmpty()) subtitle else "$description  ·  $subtitle",
+                        color = SettingsTextMuted, fontSize = 12.sp, lineHeight = 17.sp)
+                    if (isRecommended) {
+                        Spacer(Modifier.height(5.dp))
+                        Text("Recommended", color = SettingsAccent, fontSize = 11.sp, lineHeight = 15.sp,
+                            fontWeight = FontWeight.SemiBold, modifier = Modifier
+                                .background(SettingsAccent.copy(alpha = .1f), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 7.dp, vertical = 3.dp))
                     }
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = subtitle,
-                        color = SettingsTextMuted,
-                        fontSize = 12.sp,
-                    )
                 }
 
                 when {
@@ -482,7 +467,7 @@ private fun ModelTierCard(
                     isActive -> {
                         Icon(
                             imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = "Active",
+                            contentDescription = null,
                             tint = SettingsAccent,
                             modifier = Modifier.size(18.dp),
                         )
@@ -493,11 +478,11 @@ private fun ModelTierCard(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
-                        IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+                        IconButton(onClick = { confirmDelete = true }) {
                             Icon(
                                 imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = "Delete model",
-                                tint = SettingsDanger,
+                                contentDescription = "Delete $title model",
+                                tint = SettingsTextMuted,
                                 modifier = Modifier.size(18.dp),
                             )
                         }
@@ -507,11 +492,11 @@ private fun ModelTierCard(
                         TextButton(onClick = onActivate) {
                             Text("Use", color = SettingsAccent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                         }
-                        IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+                        IconButton(onClick = { confirmDelete = true }) {
                             Icon(
                                 imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = "Delete model",
-                                tint = SettingsDanger,
+                                contentDescription = "Delete $title model",
+                                tint = SettingsTextMuted,
                                 modifier = Modifier.size(18.dp),
                             )
                         }
@@ -522,11 +507,12 @@ private fun ModelTierCard(
                             onClick = onDownload,
                             enabled = downloadEnabled,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = SettingsAccent,
-                                contentColor = SettingsOnAccent,
+                                containerColor = if (isRecommended) SettingsAccent else SettingsBorder,
+                                contentColor = if (isRecommended) SettingsOnAccent else SettingsTextPrimary,
                             ),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.height(34.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.heightIn(min = 42.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Download,
@@ -575,26 +561,28 @@ private fun PreferenceToggleRow(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+            .toggleable(checked, role = Role.Switch, onValueChange = onCheckedChange),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
                 color = SettingsTextPrimary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
             )
             Text(
                 text = subtitle,
                 color = SettingsTextMuted,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
             )
         }
         Spacer(modifier = Modifier.width(8.dp))
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = null,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = SettingsOnAccent,
                 checkedTrackColor = SettingsAccent,

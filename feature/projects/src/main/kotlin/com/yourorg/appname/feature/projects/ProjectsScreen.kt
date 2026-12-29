@@ -27,16 +27,18 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -68,13 +70,13 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val ProjectsCanvas = Color(0xFF0A0A0C)
-private val ProjectsSurface = Color(0xFF151519)
-private val ProjectsBorder = Color(0xFF23232A)
+private val ProjectsCanvas = Color(0xFF090D14)
+private val ProjectsSurface = Color(0xFF141B26)
+private val ProjectsBorder = Color(0xFF283346)
 private val ProjectsAccent = Color(0xFF00D1FF)
 private val ProjectsOnAccent = Color(0xFF061318)
 private val ProjectsTextPrimary = Color(0xFFF4F4F7)
-private val ProjectsTextMuted = Color(0xFF8E8E9E)
+private val ProjectsTextMuted = Color(0xFFA9B6C9)
 private val ProjectsDanger = Color(0xFFFF5C5C)
 
 @Composable
@@ -116,13 +118,12 @@ fun ProjectsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    text = "APP_NAME",
-                    color = ProjectsTextPrimary,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.2.sp,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    StudioMark()
+                    Spacer(Modifier.width(10.dp))
+                    Text("Studio", color = ProjectsTextPrimary, fontSize = 25.sp,
+                        fontWeight = FontWeight.Bold, letterSpacing = (-0.8).sp)
+                }
                 IconButton(onClick = onOpenSettings) {
                     Icon(
                         imageVector = Icons.Rounded.Settings,
@@ -140,13 +141,14 @@ fun ProjectsScreen(
             Spacer(modifier = Modifier.height(24.dp))
 
             // Projects section header
-            Text(
-                text = "Projects (${uiState.projects.size})",
-                color = ProjectsTextPrimary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Projects", color = ProjectsTextPrimary, fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp)
+                Spacer(Modifier.width(8.dp))
+                Text(uiState.projects.size.toString(), color = ProjectsTextMuted, fontSize = 12.sp,
+                    modifier = Modifier.background(ProjectsSurface, CircleShape)
+                        .padding(horizontal = 9.dp, vertical = 2.dp))
+            }
             Spacer(modifier = Modifier.height(12.dp))
 
             if (!uiState.isLoading && uiState.projects.isEmpty()) {
@@ -216,10 +218,11 @@ private fun NewProjectHeroCard(onClick: () -> Unit) {
             .fillMaxWidth()
             .height(96.dp)
             .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick),
+            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick),
         shape = RoundedCornerShape(18.dp),
         color = ProjectsAccent,
     ) {
+        WaveArtwork()
         Row(
             modifier = Modifier
                 .fillMaxSize()
@@ -275,31 +278,7 @@ private fun ProjectRow(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Left 56dp dark thumbnail placeholder with aspect ratio badge
-            Box(
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFF0E0E12))
-                    .border(1.dp, ProjectsBorder, RoundedCornerShape(10.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        imageVector = Icons.Rounded.MovieCreation,
-                        contentDescription = null,
-                        tint = ProjectsTextMuted,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = project.aspectRatio.label(),
-                        color = ProjectsAccent,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
+            ProjectCover(project.coverClipUri, project.aspectRatio.label())
 
             Spacer(modifier = Modifier.width(12.dp))
 
@@ -308,7 +287,7 @@ private fun ProjectRow(
                 Text(
                     text = project.name,
                     color = ProjectsTextPrimary,
-                    fontSize = 15.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -385,18 +364,13 @@ private fun ProjectsEmptyState(modifier: Modifier = Modifier) {
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(
-                imageVector = Icons.Rounded.VideoLibrary,
-                contentDescription = null,
-                tint = ProjectsTextMuted.copy(alpha = 0.6f),
-                modifier = Modifier.size(40.dp),
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = "Tap New project to start editing offline",
-                color = ProjectsTextMuted,
-                fontSize = 14.sp,
-            )
+            EmptyArtwork()
+            Spacer(Modifier.height(22.dp))
+            Text("Your first edit starts here", color = ProjectsTextPrimary,
+                fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            Text("Tap New project to start editing offline.", color = ProjectsTextMuted,
+                fontSize = 14.sp)
         }
     }
 }
@@ -406,8 +380,8 @@ private fun CreateProjectDialog(
     onDismiss: () -> Unit,
     onCreate: (String, AspectRatio) -> Unit,
 ) {
-    var name by remember { mutableStateOf("") }
-    var selectedRatio by remember { mutableStateOf(AspectRatio.PORTRAIT_9_16) }
+    var name by rememberSaveable { mutableStateOf("") }
+    var selectedRatio by rememberSaveable { mutableStateOf(AspectRatio.PORTRAIT_9_16) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -420,45 +394,53 @@ private fun CreateProjectDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
                     singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
                     label = { Text("Project name (optional)") },
                     placeholder = { Text(ProjectsViewModel.DEFAULT_PROJECT_NAME) },
                     colors = dialogTextFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
-                    text = "Aspect ratio",
-                    color = ProjectsTextMuted,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
+                    text = "Canvas format",
+                    color = ProjectsTextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
                 )
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().selectableGroup(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     AspectRatio.entries.forEach { ratio ->
                         val selected = ratio == selectedRatio
-                        FilterChip(
-                            selected = selected,
-                            onClick = { selectedRatio = ratio },
-                            label = { Text(ratio.label(), fontSize = 12.sp) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                containerColor = ProjectsCanvas,
-                                labelColor = ProjectsTextMuted,
-                                selectedContainerColor = ProjectsAccent.copy(alpha = 0.18f),
-                                selectedLabelColor = ProjectsAccent,
-                            ),
-                            border = FilterChipDefaults.filterChipBorder(
-                                enabled = true,
-                                selected = selected,
-                                borderColor = ProjectsBorder,
-                                selectedBorderColor = ProjectsAccent,
-                            ),
-                        )
+                        val ink = if (selected) ProjectsAccent else ProjectsTextMuted
+                        val shape = RoundedCornerShape(12.dp)
+                        val unit = 30f / maxOf(ratio.widthRatio, ratio.heightRatio)
+                        Column(
+                            Modifier.weight(1f).clip(shape)
+                                .background(if (selected) ProjectsAccent.copy(alpha = .1f) else ProjectsCanvas)
+                                .border(1.dp, if (selected) ink else ProjectsBorder, shape)
+                                .selectable(selected, role = Role.RadioButton, onClick = { selectedRatio = ratio })
+                                .padding(vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+                                Box(Modifier.size((ratio.widthRatio*unit).dp, (ratio.heightRatio*unit).dp)
+                                    .background(ink.copy(alpha = if (selected) .24f else .06f), RoundedCornerShape(4.dp))
+                                    .border(1.5.dp, ink, RoundedCornerShape(4.dp)))
+                            }
+                            Spacer(Modifier.height(7.dp))
+                            Text(ratio.label(), color = ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            Text(when (ratio) {
+                                AspectRatio.PORTRAIT_9_16 -> "Portrait"
+                                AspectRatio.LANDSCAPE_16_9 -> "Wide"
+                                AspectRatio.SQUARE_1_1 -> "Square"
+                            }, color = ink, fontSize = 11.sp, lineHeight = 15.sp)
+                        }
                     }
                 }
             }
@@ -466,6 +448,7 @@ private fun CreateProjectDialog(
         confirmButton = {
             Button(
                 onClick = { onCreate(name, selectedRatio) },
+                shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = ProjectsAccent,
                     contentColor = ProjectsOnAccent,

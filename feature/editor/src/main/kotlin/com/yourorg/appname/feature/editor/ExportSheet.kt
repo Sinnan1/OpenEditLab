@@ -1,5 +1,20 @@
 package com.yourorg.appname.feature.editor
 
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
@@ -39,11 +54,11 @@ import com.yourorg.appname.core.engine.ExportPreset
 import com.yourorg.appname.core.engine.ExportState
 import java.util.Locale
 
-private val ExportSheetBg = Color(0xFF15151A)
+private val ExportSheetBg = Color(0xFF101722)
 private val ExportAccent = Color(0xFF00D1FF)
 private val ExportOnAccent = Color(0xFF061318)
 private val ExportTextPrimary = Color(0xFFF4F4F7)
-private val ExportTextMuted = Color(0xFF9A9AA8)
+private val ExportTextMuted = Color(0xFFB1C1D6)
 private val ExportDanger = Color(0xFFFF5C5C)
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -72,6 +87,7 @@ fun ExportSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -106,14 +122,14 @@ fun ExportSheet(
 
                 is ExportState.Exporting -> {
                     Text(
-                        text = "Exporting ${preset.label}...",
+                        text = "Exporting video",
                         color = ExportTextPrimary,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Keep the app open while rendering",
+                        text = "Keep Studio open until the video is saved.",
                         color = ExportTextMuted,
                         fontSize = 13.sp,
                     )
@@ -121,7 +137,7 @@ fun ExportSheet(
                     Text(
                         text = "${exportState.progressPercent}%",
                         color = ExportAccent,
-                        fontSize = 28.sp,
+                        fontSize = 36.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
                     )
@@ -129,12 +145,14 @@ fun ExportSheet(
                     LinearProgressIndicator(
                         progress = { (exportState.progressPercent / 100f).coerceIn(0f, 1f) },
                         color = ExportAccent,
-                        trackColor = Color(0xFF282832),
+                        trackColor = Color(0xFF2A3B52),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(6.dp),
                     )
-                    Spacer(modifier = Modifier.height(20.dp))
+                    Spacer(Modifier.height(12.dp))
+                    ExportDetails(preset, totalDurationUs, null)
+                    Spacer(Modifier.height(20.dp))
                     OutlinedButton(
                         onClick = {
                             onCancelExport()
@@ -147,12 +165,16 @@ fun ExportSheet(
                 }
 
                 is ExportState.Success -> {
-                    Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = null,
-                        tint = ExportAccent,
-                        modifier = Modifier.size(44.dp),
-                    )
+                    val media = rememberExportMedia(exportState.contentUri)
+                    Box(contentAlignment = Alignment.BottomEnd) {
+                        media?.cover?.let {
+                            Image(it.asImageBitmap(), null, Modifier.size(100.dp, 76.dp)
+                                .clip(RoundedCornerShape(14.dp)), contentScale = ContentScale.Crop)
+                        }
+                        Icon(Icons.Rounded.CheckCircle, null, tint = Color(0xff6ce9c3),
+                            modifier = Modifier.size(if (media?.cover == null) 44.dp else 30.dp)
+                                .background(ExportSheetBg, RoundedCornerShape(50)))
+                    }
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
                         text = "Saved to Movies",
@@ -169,7 +191,9 @@ fun ExportSheet(
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center,
                     )
-                    Spacer(modifier = Modifier.height(20.dp))
+                    Spacer(Modifier.height(16.dp))
+                    ExportDetails(preset, totalDurationUs, media?.fileSize)
+                    Spacer(Modifier.height(20.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -190,7 +214,7 @@ fun ExportSheet(
                                     }
                                 }
                             },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).height(48.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Share,
@@ -207,7 +231,7 @@ fun ExportSheet(
                                 containerColor = ExportAccent,
                                 contentColor = ExportOnAccent,
                             ),
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).height(48.dp),
                         ) {
                             Text("Done", fontWeight = FontWeight.Bold)
                         }
@@ -261,6 +285,41 @@ fun ExportSheet(
             }
         }
     }
+}
+
+private data class ExportMedia(val cover: Bitmap?, val fileSize: String?)
+
+@Composable
+private fun rememberExportMedia(source: String): ExportMedia? {
+    val context = LocalContext.current
+    val result by produceState<ExportMedia?>(null, source) {
+        value = withContext(Dispatchers.IO) {
+            val uri = Uri.parse(source)
+            val bytes = runCatching {
+                context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize }
+            }.getOrNull()
+            val cover = if (android.os.Build.VERSION.SDK_INT >= 27) runCatching {
+                val reader = MediaMetadataRetriever()
+                try {
+                    reader.setDataSource(context, uri)
+                    reader.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 480, 480)
+                } finally { reader.release() }
+            }.getOrNull() else null
+            ExportMedia(cover, bytes?.takeIf { it > 0 }?.let {
+                android.text.format.Formatter.formatShortFileSize(context, it)
+            })
+        }
+    }
+    return result
+}
+
+@Composable
+private fun ExportDetails(preset: ExportPreset, duration: Long, fileSize: String?) {
+    Text(listOfNotNull("MP4", preset.label, formatExportDurationUs(duration), fileSize).joinToString("  ·  "),
+        color = ExportTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.background(Color(0xff1c2839), RoundedCornerShape(10.dp))
+            .padding(horizontal = 14.dp, vertical = 9.dp))
 }
 
 private fun formatExportDurationUs(durationUs: Long): String {
