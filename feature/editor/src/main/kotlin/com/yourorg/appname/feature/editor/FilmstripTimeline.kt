@@ -1,5 +1,6 @@
 package com.yourorg.appname.feature.editor
 
+import com.yourorg.appname.core.model.*
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -343,9 +344,9 @@ fun FilmstripTimeline(
         }
     }
 
-    // 1. Playback -> scroll sync (programmatic, does not trigger user-scrub feedback loop)
-    LaunchedEffect(currentPositionUs, pxPerSec, isPlaying, isInteractingWithItem, isPinching) {
-        if (!isPlaying || isInteractingWithItem || isPinching || scrollState.isScrollInProgress) return@LaunchedEffect
+    // Keep paused keyframe jumps and playback aligned with the fixed playhead.
+    LaunchedEffect(currentPositionUs, pxPerSec, isPlaying, isInteractingWithItem, isPinching, scrollState.maxValue) {
+        if (wasScrollingByUser || isInteractingWithItem || isPinching || scrollState.isScrollInProgress) return@LaunchedEffect
         val targetPx = TimelineGeometry.timeUsToPx(currentPositionUs, pxPerSec).roundToInt()
         if (targetPx != scrollState.value) {
             isProgrammaticScroll = true
@@ -678,6 +679,7 @@ fun FilmstripTimeline(
                         ) {
                             DraggableLayerPill(
                                 id = overlay.id,
+                                motion = overlay.motion(),
                                 label = overlay.displayName,
                                 durationUs = (displayEndUs - displayStartUs).coerceAtLeast(0L),
                                 icon = if (overlay.video != null) Icons.Rounded.Videocam else Icons.Rounded.Image,
@@ -794,6 +796,7 @@ fun FilmstripTimeline(
                         ) {
                             DraggableLayerPill(
                                 id = textOverlay.id,
+                                motion = textOverlay.motion(),
                                 label = textOverlay.text.ifBlank { "Text" },
                                 durationUs = (displayEndUs - displayStartUs).coerceAtLeast(0L),
                                 icon = Icons.Rounded.TextFields,
@@ -1336,6 +1339,7 @@ private fun DraggableLayerPill(
     onTrimDrag: (edge: TrimEdge, deltaUs: Long) -> Unit,
     onTrimDragEnd: () -> Unit,
     onDragCancel: () -> Unit,
+    motion: MotionTrack? = null,
     modifier: Modifier = Modifier,
 ) {
     val latestPxPerSec by rememberUpdatedState(pxPerSec)
@@ -1411,6 +1415,7 @@ private fun DraggableLayerPill(
             )
         }
 
+        motion?.let { KeyMarkers(it) }
         if (isSelected) {
             LayerTrimHandle(
                 edge = TrimEdge.LEFT,
@@ -1634,6 +1639,7 @@ private fun FilmstripClipItem(
             }
         }
 
+        KeyMarkers(clip.motion(0L))
         // Left & right drag-to-trim handles (visible when selected)
         if (isSelected) {
             TrimHandle(

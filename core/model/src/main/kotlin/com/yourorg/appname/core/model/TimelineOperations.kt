@@ -609,7 +609,7 @@ object TimelineOperations {
             clampedStart = newStartUs.coerceAtLeast(0L)
             clampedEnd = newEndUs.coerceAtLeast(clampedStart + MIN_CLIP_DURATION_US)
         }
-        val updated = overlay.copy(startUs = clampedStart, endUs = clampedEnd)
+        val updated = overlay.copy(startUs = clampedStart, endUs = clampedEnd, keys = overlay.keys.shift(overlay.startUs - clampedStart))
         if (updated == overlay) return project
         return project.replaceImageOverlayAt(index, updated)
     }
@@ -623,7 +623,7 @@ object TimelineOperations {
         val minimum = minOf(MIN_CLIP_DURATION_US, limit - earliest)
         val end = endUs.coerceIn(earliest + minimum, limit)
         val start = startUs.coerceIn(earliest, end - minimum)
-        return layer.copy(startUs = start, endUs = end, video = video.copy(trimStartUs = start - origin))
+        return layer.copy(startUs = start, endUs = end, video = video.copy(trimStartUs = start - origin), keys = layer.keys.shift(layer.startUs - start))
     }
 
 
@@ -744,7 +744,7 @@ object TimelineOperations {
             clampedStart = newStartUs.coerceAtLeast(0L)
             clampedEnd = newEndUs.coerceAtLeast(clampedStart + MIN_CLIP_DURATION_US)
         }
-        val updated = existing.copy(startUs = clampedStart, endUs = clampedEnd)
+        val updated = existing.copy(startUs = clampedStart, endUs = clampedEnd, keys = existing.keys.shift(existing.startUs - clampedStart))
         if (updated == existing) return project
         return project.replaceTextOverlayAt(index, updated)
     }

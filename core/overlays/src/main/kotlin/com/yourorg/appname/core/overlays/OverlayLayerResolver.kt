@@ -1,5 +1,7 @@
 package com.yourorg.appname.core.overlays
 
+import com.yourorg.appname.core.model.atTime
+
 import com.yourorg.appname.core.model.ImageOverlay
 import java.util.Locale
 
@@ -23,10 +25,9 @@ object OverlayLayerResolver {
     ): List<ImageOverlay> {
         if (overlays.isEmpty()) return emptyList()
         return overlays
-            .filter { overlay ->
-                presentationTimeUs >= overlay.startUs &&
-                    presentationTimeUs < overlay.endUs &&
-                    overlay.opacity > MIN_VISIBLE_OPACITY
+            .mapNotNull { layer ->
+                if (presentationTimeUs !in layer.startUs until layer.endUs) null
+                else layer.atTime(presentationTimeUs).takeIf { it.opacity > MIN_VISIBLE_OPACITY }
             }
             .sortedWith(compareBy<ImageOverlay> { it.zIndex }.thenBy { it.id })
     }

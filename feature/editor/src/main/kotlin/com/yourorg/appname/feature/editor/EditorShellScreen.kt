@@ -1,5 +1,6 @@
 package com.yourorg.appname.feature.editor
 
+import com.yourorg.appname.core.model.*
 import android.app.ActivityManager
 import android.content.Context
 import androidx.compose.animation.animateColorAsState
@@ -240,8 +241,18 @@ fun EditorShellScreen(
     }
     val liveOverlayTransformHolder = remember(projectId) { LiveOverlayTransformHolder() }
     val liveTextTransformHolder = remember(projectId) { LiveTextTransformHolder() }
-    val latestImageOverlays = rememberUpdatedState(uiState.project?.imageOverlays.orEmpty())
-    val latestTextOverlays = rememberUpdatedState(uiState.project?.textOverlays.orEmpty())
+    var curveDraft by remember(projectId) { mutableStateOf<CurveDraft?>(null) }
+    val project = remember(uiState.project, curveDraft) {
+        uiState.project?.let { curveDraft?.applyTo(it) ?: it }
+    }
+    fun finishCurve(save: Boolean) {
+        val draft = curveDraft ?: return
+        if (save) viewModel.applyCurve(draft)
+        curveDraft = null
+        previewController.seekToUs(draft.returnUs)
+    }
+    val latestImageOverlays = rememberUpdatedState(project?.imageOverlays.orEmpty())
+    val latestTextOverlays = rememberUpdatedState(project?.textOverlays.orEmpty())
     val latestLyricCues = rememberUpdatedState(
         if (uiState.streamingLyricCues.isNotEmpty()) {
             uiState.streamingLyricCues
@@ -272,10 +283,11 @@ fun EditorShellScreen(
     var showOpacityDrawer by remember { mutableStateOf(false) }
     var showExportSheet by remember { mutableStateOf(false) }
     var liveOverlayPreview by remember { mutableStateOf<ImageOverlay?>(null) }
+    val displayedPositionUs = scrubPositionUs ?: currentPositionUs
     var studio by remember { mutableStateOf<StudioTab?>(null) }
     fun finishStudio(commit: Boolean) {
         if (studio == null) return
-        if (commit) liveOverlayPreview?.let(viewModel::onApplyLayerStyle)
+        if (commit) liveOverlayPreview?.let { viewModel.onMotionEdit(displayedPositionUs, image = it) }
         studio = null
         liveOverlayPreview = null
         liveOverlayTransformHolder.setOverride(null)
@@ -285,7 +297,6 @@ fun EditorShellScreen(
     var liveVideoTransformPreview by remember { mutableStateOf<Pair<String, VideoTransform>?>(null) }
     var pendingFontTargetTextId by remember { mutableStateOf<String?>(null) }
     var pendingFontTargetLyrics by remember { mutableStateOf(false) }
-    val displayedPositionUs = scrubPositionUs ?: currentPositionUs
 
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
@@ -305,6 +316,7 @@ fun EditorShellScreen(
     }
     BackHandler(onBack = ::exitEditor)
     BackHandler(enabled = studio != null) { finishStudio(false) }
+    BackHandler(enabled = curveDraft != null) { finishCurve(false) }
 
     val pickFontLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -496,6 +508,7 @@ fun EditorShellScreen(
             viewModel.showSnackbar("Tap + to add clips first")
             return
         }
+        previewController.pause()
         val createdId = viewModel.onAddTextOverlay(displayedPositionUs) ?: return
         closeAllDrawers()
         viewModel.onSetBottomToolbarMode(BottomToolbarMode.ROOT)
@@ -504,6 +517,10 @@ fun EditorShellScreen(
 
     fun openTextEditorForSelected() {
         closeAllDrawers()
+        previewController.pause()
+        uiState.project?.textOverlays?.firstOrNull { it.id == uiState.selectedTextOverlayId }?.let {
+            if (displayedPositionUs !in it.startUs until it.endUs) previewController.seekToUs(it.startUs)
+        }
         showTextEditorDrawer = true
     }
 
@@ -524,10 +541,15 @@ fun EditorShellScreen(
 
     fun openOpacityDrawer() {
         closeAllDrawers()
+        previewController.pause()
+        uiState.project?.imageOverlays?.firstOrNull { it.id == uiState.selectedImageOverlayId }?.let {
+            if (displayedPositionUs !in it.startUs until it.endUs) previewController.seekToUs(it.startUs)
+        }
         showOpacityDrawer = true
     }
 
     fun openExportAndStart() {
+        finishCurve(true)
         finishStudio(true)
         val currentProject = viewModel.uiState.value.project ?: return
         if (currentProject.videoClips.isEmpty()) {
@@ -551,19 +573,20 @@ fun EditorShellScreen(
         }
     }
 
-    val project = uiState.project
     val currentRatio = project?.aspectRatio ?: AspectRatio.PORTRAIT_9_16
     val totalDurationUs = project?.totalDurationUs ?: 0L
     val hasClips = project?.videoClips?.isNotEmpty() == true
-    val selectedClip = remember(project?.videoClips, uiState.selectedClipId) {
+    val rawClip = remember(project?.videoClips, uiState.selectedClipId) {
         project?.videoClips?.firstOrNull { it.id == uiState.selectedClipId }
     }
+    val clipStart = rawClip?.let { TimelineOperations.clipStartPositionUs(checkNotNull(project), it.id) } ?: 0L
+    val selectedClip = rawClip?.let { if (it.keys.isEmpty()) it else it.copy(transform = it.transformAt(displayedPositionUs - clipStart)) }
     val selectedAudioClip = remember(project?.audioClips, uiState.selectedAudioClipId) {
         project?.audioClips?.firstOrNull { it.id == uiState.selectedAudioClipId }
     }
     val selectedImageOverlay = remember(project?.imageOverlays, uiState.selectedImageOverlayId) {
         project?.imageOverlays?.firstOrNull { it.id == uiState.selectedImageOverlayId }
-    }
+    }?.atTime(displayedPositionUs)
     fun openStudio() {
         val layer = selectedImageOverlay ?: return
         closeAllDrawers()
@@ -574,10 +597,17 @@ fun EditorShellScreen(
     }
     val selectedTextOverlay = remember(project?.textOverlays, uiState.selectedTextOverlayId) {
         project?.textOverlays?.firstOrNull { it.id == uiState.selectedTextOverlayId }
+    }?.atTime(displayedPositionUs)
+    val motion = selectedImageOverlay?.motion() ?: selectedTextOverlay?.motion() ?: selectedClip?.motion(clipStart)
+    fun applyClipPose(clip: VideoClip, pose: VideoTransform) {
+        previewController.pause()
+        val time = if (displayedPositionUs in clipStart until clipStart + clip.trimmedDurationUs)
+            displayedPositionUs else clipStart.also { previewController.seekToUs(it) }
+        viewModel.onMotionEdit(time, video = clip.copy(transform = pose))
     }
 
     // Close contextual drawers cleanly when selection disappears or changes type
-    LaunchedEffect(uiState.selection, selectedClip, selectedAudioClip, selectedImageOverlay, selectedTextOverlay) {
+    LaunchedEffect(uiState.selection, selectedClip?.id, selectedAudioClip?.id, selectedImageOverlay?.id, selectedTextOverlay?.id) {
         if (selectedClip == null) {
             showAdjustDrawer = false
             showEffectsDrawer = false
@@ -623,7 +653,7 @@ fun EditorShellScreen(
             }.update(clip.adjustments)
             liveVideoTransformHolders.getOrPut(clip.id) {
                 LiveVideoTransformHolder(clip.transform)
-            }.update(clip.transform)
+            }.bind(clip)
 
             clip.effects.forEach { node ->
                 val key = clip.id to node.effectId
@@ -661,7 +691,7 @@ fun EditorShellScreen(
             }.update(clip.adjustments)
             liveVideoTransformHolders.getOrPut(clip.id) {
                 LiveVideoTransformHolder(clip.transform)
-            }.update(clip.transform)
+            }.bind(clip)
             clip.effects.forEach { node ->
                 liveEffectHolders.getOrPut(clip.id to node.effectId) {
                     LiveEffectHolder(node.intensity)
@@ -794,7 +824,13 @@ fun EditorShellScreen(
                 saveStatus = uiState.saveStatus,
                 exportPreset = uiState.exportPreset,
                 hasClips = hasClips,
-                onClose = { if (studio != null) finishStudio(false) else exitEditor() },
+                onClose = {
+                    when {
+                        curveDraft != null -> finishCurve(false)
+                        studio != null -> finishStudio(false)
+                        else -> exitEditor()
+                    }
+                },
                 onToggleResolution = viewModel::onToggleExportPreset,
                 onExportClick = ::openExportAndStart,
             )
@@ -841,27 +877,46 @@ fun EditorShellScreen(
                 val startUs = TimelineOperations.clipStartPositionUs(project ?: return@remember null, clip.id)
                     ?: return@remember null
                 val endUs = startUs + clip.trimmedDurationUs
-                if (displayedPositionUs in startUs..endUs) clip else null
+                if (displayedPositionUs in startUs until endUs) clip else null
             }
 
             // 2. Preview Viewport (weight 1f) — SURFACE_TYPE_SURFACE_VIEW required by CompositionPlayer
             // Lyrics & styled text are now rendered by Media3 OverlayEffect directly on the GPU surface.
             EditorPreviewViewport(
+                motionControls = {
+                    if (motion != null && studio == null && curveDraft == null && !showTextEditorDrawer && !showOpacityDrawer &&
+                        !showAdjustDrawer && !showEffectsDrawer && !showVolumeDrawer && !isFullscreenPreview) {
+                        KeyframeControls(motion, displayedPositionUs, Modifier.align(Alignment.BottomEnd),
+                            editCurve = { index ->
+                                previewController.pause()
+                                val draft = CurveDraft(uiState.selection, motion, index, displayedPositionUs)
+                                curveDraft = draft
+                                previewController.seekToUs(draft.first + (draft.last-draft.first)/2)
+                            },
+                            seek = { previewController.pause(); previewController.seekToUs(it) },
+                            toggle = {
+                                previewController.pause()
+                                viewModel.onMotionEdit(displayedPositionUs, toggle = true, image = selectedImageOverlay,
+                                    text = selectedTextOverlay, video = selectedClip)
+                            })
+                    }
+                },
                 aspectRatio = currentRatio,
                 hasClips = hasClips,
                 previewController = previewController,
-                selectedActiveOverlay = activeOverlayForTransform,
+                selectedActiveOverlay = activeOverlayForTransform.takeIf { curveDraft == null },
                 studio = studio,
                 selectedOverlayAspectRatio = activeOverlayAspectRatio,
-                selectedActiveText = activeTextForTransform,
-                selectedActiveVideoClip = activeVideoClipForTransform,
+                selectedActiveText = activeTextForTransform.takeIf { curveDraft == null },
+                selectedActiveVideoClip = activeVideoClipForTransform.takeIf { curveDraft == null },
                 liveVideoTransform = liveVideoTransformPreview
                     ?.takeIf { it.first == activeVideoClipForTransform?.id }
                     ?.second,
                 onTapFocusVideo = {
-                    viewModel.onSelectClipAtPosition(displayedPositionUs)
+                    if (curveDraft == null) viewModel.onSelectClipAtPosition(displayedPositionUs)
                 },
                 onVideoTransformChange = { clipId, updated ->
+                    if (isPlaying) previewController.pause()
                     liveVideoTransformPreview = clipId to updated
                     liveVideoTransformHolders
                         .getOrPut(clipId) { LiveVideoTransformHolder(updated) }
@@ -870,39 +925,35 @@ fun EditorShellScreen(
                 },
                 onVideoTransformCommit = { clipId, updated ->
                     liveVideoTransformPreview = null
-                    liveVideoTransformHolders
-                        .getOrPut(clipId) { LiveVideoTransformHolder(updated) }
-                        .update(updated)
-                    viewModel.onUpdateVideoClipTransform(clipId, updated)
+                    selectedClip?.takeIf { it.id == clipId }?.let {
+                        viewModel.onMotionEdit(displayedPositionUs, video = it.copy(transform = updated))
+                        viewModel.uiState.value.project?.videoClips?.firstOrNull { item -> item.id == clipId }
+                            ?.let { item -> liveVideoTransformHolders[clipId]?.bind(item) }
+                    }
                     previewController.refreshCurrentFrame()
                 },
                 onOverlayTransformChange = { updated ->
+                    if (isPlaying) previewController.pause()
                     liveOverlayPreview = updated
-                    liveOverlayTransformHolder.setOverride(updated)
+                    liveOverlayTransformHolder.setOverride(updated.copy(keys = emptyList()))
                     previewController.refreshCurrentFrameThrottled()
                 },
                 onOverlayTransformCommit = { updated ->
                     liveOverlayPreview = null
                     liveOverlayTransformHolder.setOverride(null)
-                    viewModel.onUpdateImageOverlayTransform(
-                        overlayId = updated.id,
-                        xNorm = updated.xNorm,
-                        yNorm = updated.yNorm,
-                        scale = updated.scale,
-                        rotationDegrees = updated.rotationDegrees,
-                        opacity = updated.opacity,
-                    )
+                    viewModel.onMotionEdit(displayedPositionUs, image = updated)
                     previewController.refreshCurrentFrame()
                 },
                 onTextTransformChange = { updated ->
+                    if (isPlaying) previewController.pause()
                     liveTextPreview = updated
-                    liveTextTransformHolder.setOverride(updated)
+                    liveTextTransformHolder.setOverride(updated.copy(keys = emptyList()))
                     previewController.refreshCurrentFrameThrottled()
                 },
                 onTextTransformCommit = { updated ->
                     liveTextPreview = null
                     liveTextTransformHolder.setOverride(null)
-                    viewModel.onUpdateTextOverlay(updated)
+                    viewModel.onMotionEdit(displayedPositionUs, text = updated)
                     previewController.refreshCurrentFrame()
                 },
                 onTextDoubleTap = ::openTextEditorForSelected,
@@ -919,17 +970,25 @@ fun EditorShellScreen(
                 totalDurationUs = totalDurationUs,
                 isPlaying = isPlaying,
                 hasClips = hasClips,
-                canUndo = if (studio != null) liveOverlayPreview != null else uiState.canUndo,
-                canRedo = studio == null && uiState.canRedo,
+                canUndo = curveDraft == null && (if (studio != null) liveOverlayPreview != null else uiState.canUndo),
+                canRedo = curveDraft == null && studio == null && uiState.canRedo,
                 isFullscreen = isFullscreenPreview,
-                onTogglePlayPause = previewController::togglePlayPause,
+                onTogglePlayPause = {
+                    finishCurve(true)
+                    if (studio != null) finishStudio(true)
+                    previewController.togglePlayPause()
+                },
                 onUndo = { if (studio != null) finishStudio(false) else viewModel.onUndo() },
                 onRedo = { if (studio == null) viewModel.onRedo() },
-                onToggleFullscreen = { isFullscreenPreview = !isFullscreenPreview },
+                onToggleFullscreen = { finishCurve(true); isFullscreenPreview = !isFullscreenPreview },
             )
 
             // 4 & 5. Collapsible in Fullscreen preview; otherwise active CapCutToolSheet OR Timeline + Tool Dock
             if (!isFullscreenPreview) when {
+                curveDraft != null -> CurveEditor(checkNotNull(curveDraft), displayedPositionUs,
+                    change = { curveDraft = curveDraft?.copy(curve = it) },
+                    seek = previewController::seekToUs,
+                    done = { finishCurve(true) })
                 studio != null && selectedImageOverlay != null -> {
                     val layer = liveOverlayPreview ?: selectedImageOverlay
                     OverlayStudio(layer, checkNotNull(studio), displayedPositionUs, resolvedOverlayCache,
@@ -937,7 +996,7 @@ fun EditorShellScreen(
                         update = { fx ->
                             val updated = layer.copy(style = fx)
                             liveOverlayPreview = updated
-                            liveOverlayTransformHolder.setOverride(updated)
+                            liveOverlayTransformHolder.setOverride(updated.copy(keys = emptyList()))
                             previewController.refreshCurrentFrameThrottled()
                         },
                         done = { finishStudio(true) })
@@ -1049,13 +1108,13 @@ fun EditorShellScreen(
                         fontRegistry = resolvedFontRegistry,
                         onLiveChange = { updated ->
                             liveTextPreview = updated
-                            liveTextTransformHolder.setOverride(updated)
+                            liveTextTransformHolder.setOverride(updated.copy(keys = emptyList()))
                             previewController.refreshCurrentFrameThrottled()
                         },
                         onCommit = { updated ->
                             liveTextPreview = null
                             liveTextTransformHolder.setOverride(null)
-                            viewModel.onUpdateTextOverlay(updated)
+                            viewModel.onMotionEdit(displayedPositionUs, text = updated)
                             previewController.refreshCurrentFrame()
                         },
                         onImportFontClick = {
@@ -1171,16 +1230,13 @@ fun EditorShellScreen(
                         onLiveChange = { opacity ->
                             val updated = selectedImageOverlay.copy(opacity = opacity)
                             liveOverlayPreview = updated
-                            liveOverlayTransformHolder.setOverride(updated)
+                            liveOverlayTransformHolder.setOverride(updated.copy(keys = emptyList()))
                             previewController.refreshCurrentFrameThrottled()
                         },
                         onCommit = { opacity ->
                             liveOverlayPreview = null
                             liveOverlayTransformHolder.setOverride(null)
-                            viewModel.onUpdateImageOverlayTransform(
-                                overlayId = selectedImageOverlay.id,
-                                opacity = opacity,
-                            )
+                            viewModel.onMotionEdit(displayedPositionUs, image = selectedImageOverlay.copy(opacity = opacity))
                             previewController.refreshCurrentFrame()
                         },
                         onDismiss = { showOpacityDrawer = false },
@@ -1309,18 +1365,12 @@ fun EditorShellScreen(
                                 val fillScale = TimelineOperations.computeFillScale(effW, effH, cw, ch)
                                 VideoTransform(scale = fillScale)
                             }
-                            liveVideoTransformHolders
-                                .getOrPut(clip.id) { LiveVideoTransformHolder(next) }
-                                .update(next)
-                            viewModel.onUpdateVideoClipTransform(clip.id, next)
+                            applyClipPose(clip, next)
                             previewController.refreshCurrentFrame()
                         },
                         onVideoResetTransformClick = {
                             val clip = selectedClip ?: return@EditorToolDock
-                            liveVideoTransformHolders
-                                .getOrPut(clip.id) { LiveVideoTransformHolder() }
-                                .reset()
-                            viewModel.onResetVideoClipTransform(clip.id)
+                            applyClipPose(clip, VideoTransform())
                             previewController.refreshCurrentFrame()
                         },
                         onSongPartClick = ::openAudioOffsetDrawer,
@@ -1487,6 +1537,7 @@ private fun EditorTopBar(
 @OptIn(UnstableApi::class)
 @Composable
 private fun EditorPreviewViewport(
+    motionControls: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit,
     aspectRatio: AspectRatio,
     hasClips: Boolean,
     previewController: PreviewController,
@@ -1888,6 +1939,7 @@ private fun EditorPreviewViewport(
                 }
             }
         }
+        motionControls()
     }
 }
 

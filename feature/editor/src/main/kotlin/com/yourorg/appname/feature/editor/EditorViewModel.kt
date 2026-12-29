@@ -1,5 +1,6 @@
 package com.yourorg.appname.feature.editor
 
+import com.yourorg.appname.core.model.*
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -356,6 +357,52 @@ class EditorViewModel(
         val updated = TimelineOperations.updateVideoClipVolume(current, clipId, volume)
         if (updated == current) return
         applyEdit(updated, selection = TimelineSelection.VideoClipSelection(clipId))
+    }
+
+    internal fun applyCurve(draft: CurveDraft) {
+        val state = _uiState.value
+        val project = state.project ?: return
+        val edited = draft.applyTo(project)
+        if (edited != project) applyEdit(edited, state.selection)
+    }
+
+    /** Commit one gesture or diamond tap as one undoable change. */
+    fun onMotionEdit(
+        us: Long, toggle: Boolean = false, image: ImageOverlay? = null,
+        text: TextOverlay? = null, video: VideoClip? = null,
+    ) {
+        val state = _uiState.value
+        val project = state.project ?: return
+        val updated = when {
+            image != null -> {
+                val layer = project.imageOverlays.firstOrNull { it.id == image.id } ?: return
+                val track = layer.motion()
+                if (us !in track.start until track.end) return
+                val keys = if (toggle || layer.keys.isNotEmpty()) track.edit(us, image.pose(0), toggle) else emptyList()
+                project.copy(imageOverlays = project.imageOverlays.map {
+                    if (it.id == layer.id) image.copy(keys = keys) else it
+                })
+            }
+            text != null -> {
+                val layer = project.textOverlays.firstOrNull { it.id == text.id } ?: return
+                val track = layer.motion()
+                if (us !in track.start until track.end) return
+                val keys = if (toggle || layer.keys.isNotEmpty()) track.edit(us, text.pose(0), toggle) else emptyList()
+                TimelineOperations.updateTextOverlay(project, text.copy(keys = keys))
+            }
+            video != null -> {
+                val clip = project.videoClips.firstOrNull { it.id == video.id } ?: return
+                val track = clip.motion(TimelineOperations.clipStartPositionUs(project, clip.id) ?: return)
+                if (us !in track.start until track.end) return
+                val pose = TimelineOperations.clampVideoTransform(video.transform)
+                val keys = if (toggle || clip.keys.isNotEmpty()) track.edit(us, pose.pose(0), toggle) else emptyList()
+                project.copy(videoClips = project.videoClips.map {
+                    if (it.id == clip.id) clip.copy(keys = keys, transform = pose) else it
+                })
+            }
+            else -> return
+        }
+        if (updated != project) applyEdit(updated, state.selection)
     }
 
     fun onUpdateVideoClipTransform(

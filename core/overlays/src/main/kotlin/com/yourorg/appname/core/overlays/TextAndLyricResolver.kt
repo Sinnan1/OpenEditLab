@@ -1,5 +1,7 @@
 package com.yourorg.appname.core.overlays
 
+import com.yourorg.appname.core.model.atTime
+
 import com.yourorg.appname.core.model.LyricCue
 import com.yourorg.appname.core.model.LyricStyleConfig
 import com.yourorg.appname.core.model.TextAnimation
@@ -34,11 +36,9 @@ object TextAndLyricResolver {
     ): List<ActiveTextOverlay> {
         if (overlays.isEmpty()) return emptyList()
         return overlays
-            .filter { overlay ->
-                overlay.text.isNotBlank() &&
-                    presentationTimeUs >= overlay.startUs &&
-                    presentationTimeUs < overlay.endUs &&
-                    overlay.opacity > MIN_VISIBLE_OPACITY
+            .mapNotNull { layer ->
+                if (layer.text.isBlank() || presentationTimeUs !in layer.startUs until layer.endUs) null
+                else layer.atTime(presentationTimeUs).takeIf { it.opacity > MIN_VISIBLE_OPACITY }
             }
             .sortedWith(compareBy<TextOverlay> { it.zIndex }.thenBy { it.id })
             .map { overlay ->

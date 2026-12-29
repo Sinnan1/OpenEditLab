@@ -1,5 +1,6 @@
 package com.yourorg.appname.core.engine
 
+import com.yourorg.appname.core.model.*
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Effect
@@ -64,7 +65,10 @@ class CompositionCompiler {
 
         val (width, height) = outputDimensions(project.aspectRatio, targetShortEdgePx)
 
+        var sequenceUs = 0L
         val editedItems = project.videoClips.map { clip ->
+            val startUs = sequenceUs
+            sequenceUs += clip.trimmedDurationUs
             val clipping = MediaItem.ClippingConfiguration.Builder()
                 .setStartPositionUs(clip.trimStartUs.coerceAtLeast(0L))
                 .setEndPositionUs(clip.trimEndUs.coerceAtLeast(clip.trimStartUs))
@@ -88,11 +92,13 @@ class CompositionCompiler {
                 VideoTransformEffect(
                     transformProvider = liveTransformHolder.provider(),
                     skipWhenIdentity = false,
+                    sampleAt = { liveTransformHolder.atTime(it - startUs) },
                 )
             } else {
                 VideoTransformEffect(
                     transformProvider = { clip.transform },
-                    skipWhenIdentity = true,
+                    skipWhenIdentity = clip.keys.isEmpty(),
+                    sampleAt = { clip.transformAt(it - startUs) },
                 )
             }
 

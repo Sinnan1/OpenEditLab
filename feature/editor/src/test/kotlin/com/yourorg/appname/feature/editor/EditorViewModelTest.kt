@@ -179,6 +179,43 @@ class EditorViewModelTest {
     }
 
     @Test
+    fun diamondAndGestureCreateEditableKeysWithUndoAndAutosave() = runTest {
+        val repo = createSeededRepo(emptyProject())
+        val reader = FakeMediaMetadataReader(mapOf(
+            "base" to VideoClipMetadata(5_000_000L, 360, 640, 0, true),
+        ))
+        val vm = EditorViewModel("proj-1", repo, reader)
+        advanceUntilIdle()
+        vm.onImportVideoUris(listOf("base"))
+        advanceUntilIdle()
+        fun clip() = checkNotNull(vm.uiState.value.project).videoClips.single()
+        vm.onSelectClip(clip().id)
+        vm.onMotionEdit(0, toggle = true, video = clip())
+        vm.onMotionEdit(2_000_000, video = clip().copy(transform = VideoTransform(scale = 2f)))
+        vm.onMotionEdit(2_000_000, video = clip().copy(transform = VideoTransform(scale = 3f)))
+        assertEquals(listOf(0L,2_000_000L), clip().keys.map { it.timeUs })
+        assertEquals(3f, clip().keys.last().scale, .001f)
+        val draft = CurveDraft(vm.uiState.value.selection, com.yourorg.appname.core.model.MotionTrack(
+            clip().keys, 0, 0, 5_000_000), 0, 0, com.yourorg.appname.core.model.MotionCurve(
+                com.yourorg.appname.core.model.CurveType.EASE_IN))
+        vm.applyCurve(draft)
+        assertEquals(draft.curve,clip().keys.first().curve)
+        vm.onUndo()
+        assertEquals(com.yourorg.appname.core.model.MotionCurve(),clip().keys.first().curve)
+        vm.onRedo()
+        assertEquals(draft.curve,clip().keys.first().curve)
+        vm.onMotionEdit(2_000_000, toggle = true, video = clip())
+        assertEquals(1, clip().keys.size)
+        vm.onUndo()
+        assertEquals(2, clip().keys.size)
+        vm.onRedo()
+        assertEquals(1, clip().keys.size)
+        vm.onUndo()
+        advanceUntilIdle()
+        assertEquals(clip().keys, repo.loadProject("proj-1")!!.videoClips.single().keys)
+    }
+
+    @Test
     fun simultaneousVideoLayersKeepIndependentOrderAndUndoWithoutChangingMainTracks() = runTest {
         val repo = createSeededRepo(emptyProject())
         val reader = FakeMediaMetadataReader(mapOf(

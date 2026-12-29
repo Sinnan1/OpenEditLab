@@ -30,6 +30,7 @@ import kotlin.math.PI
 class VideoTransformEffect(
     private val transformProvider: () -> VideoTransform,
     private val skipWhenIdentity: Boolean = true,
+    private val sampleAt: ((Long) -> VideoTransform)? = null,
 ) : GlEffect {
 
     override fun isNoOp(inputWidth: Int, inputHeight: Int): Boolean =
@@ -41,6 +42,7 @@ class VideoTransformEffect(
     ): GlShaderProgram = VideoTransformShaderProgram(
         useHdr = useHdr,
         transformProvider = transformProvider,
+        sampleAt = sampleAt,
     )
 
     companion object {
@@ -102,6 +104,7 @@ void main() {
 internal class VideoTransformShaderProgram(
     useHdr: Boolean,
     private val transformProvider: () -> VideoTransform,
+    private val sampleAt: ((Long) -> VideoTransform)? = null,
 ) : BaseGlShaderProgram(useHdr, /* inputTexturePoolCapacity= */ 1) {
 
     private val glProgram: GlProgram
@@ -132,7 +135,7 @@ internal class VideoTransformShaderProgram(
     }
 
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
-        val clamped = TimelineOperations.clampVideoTransform(transformProvider())
+        val clamped = TimelineOperations.clampVideoTransform(sampleAt?.invoke(presentationTimeUs) ?: transformProvider())
         val rad = (clamped.rotationDegrees.toDouble() * PI / 180.0).toFloat()
         offsetBuffer[0] = clamped.offsetXNorm
         offsetBuffer[1] = clamped.offsetYNorm

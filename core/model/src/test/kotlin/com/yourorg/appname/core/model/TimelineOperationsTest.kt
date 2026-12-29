@@ -9,6 +9,72 @@ import org.junit.Test
 class TimelineOperationsTest {
 
     @Test
+    fun easingUsesOutgoingIntervalAndSurvivesPoseEditsAndSave() {
+        val ease = MotionCurve(CurveType.EASE_IN)
+        val a = MotionKey(0,0f,0f,1f,0f,curve = ease)
+        val b = a.copy(timeUs = 1_000_000, x = 1f, curve = MotionCurve())
+        val c = b.copy(timeUs = 2_000_000, x = 0f)
+        val track = MotionTrack(listOf(a,b,c), 0, 0, 3_000_000)
+        assertEquals(.25f, track.keys.sample(500_000)!!.x,.001f)
+        assertEquals(.5f, track.keys.sample(1_500_000)!!.x,.001f)
+        assertEquals(ease,track.edit(0,b,false).first().curve)
+        assertEquals(0,track.segment(500_000))
+        assertEquals(1,track.segment(2_000_000))
+        val saved = ProjectJson.encodeToString(MotionKey.serializer(), a)
+        assertEquals(a,ProjectJson.decodeFromString(MotionKey.serializer(),saved))
+    }
+
+    @Test
+    fun curvesRespectTimeAxisBoundsAndEndpoints() {
+        val bezier = MotionCurve(CurveType.BEZIER,0f,0f,0f,1f)
+        assertEquals(.5f,bezier.map(.125f),.001f)
+        for (type in CurveType.entries) {
+            val curve = MotionCurve(type)
+            assertEquals(0f,curve.map(0f),0f)
+            assertEquals(1f,curve.map(1f),0f)
+            repeat(101) { assertTrue(curve.map(it / 100f) in 0f..1f) }
+        }
+        assertTrue(MotionCurve(CurveType.BOUNCE).map(.37f) > MotionCurve(CurveType.BOUNCE).map(.52f))
+    }
+
+    @Test
+    fun splitPreservesSourceTimeAndNavigationOnlyShowsVisibleKeys() {
+        val start = MotionKey(0,0f,0f,1f,0f)
+        val end = start.copy(timeUs = 4_000_000, scale = 3f)
+        val source = clip("main",5_000_000).copy(keys = listOf(start,end))
+        val project = TimelineOperations.splitClipAtTimelinePosition(baseProject(listOf(source)),2_000_000,"tail")
+        val tail = project.videoClips.last()
+        assertEquals(source.transformAt(2_500_000),tail.transformAt(500_000))
+        val track = tail.motion(2_000_000)
+        assertEquals(listOf(4_000_000L),track.times)
+        assertEquals(track.keys,track.edit(5_000_000,start,false))
+        assertEquals(listOf(start),track.edit(3_999_500,end,true))
+    }
+
+    @Test
+    fun motionUsesLayerTimeAndHoldsTheEndpoints() {
+        val first = MotionKey(0, .1f, .2f, 1f, 0f, 0f, maskSize = .4f)
+        val last = first.copy(timeUs = 2_000_000, x = .9f, rotation = 180f, opacity = 1f, maskSize = 1f)
+        val track = listOf(first, last)
+        val layer = ImageOverlay("layer","uri",startUs = 1_000_000,endUs = 4_000_000, keys = track)
+        val mid = layer.atTime(2_000_000)
+        assertEquals(.5f, mid.xNorm, .0001f)
+        assertEquals(.7f, mid.style.size, .0001f)
+        assertEquals(90f, mid.rotationDegrees, .0001f)
+        assertEquals(1f, layer.atTime(3_500_000).opacity, .0001f)
+        val text = TextOverlay("t","Title",1_000_000,4_000_000,keys = track)
+        assertEquals(.5f,text.atTime(2_000_000).opacity,.0001f)
+        val video = clip("main",5_000_000).copy(trimStartUs = 500_000, keys = track)
+        assertEquals(.5f,video.transformAt(500_000).offsetXNorm,.0001f)
+        val p = TimelineOperations.addImageOverlay(baseProject(listOf(video)),layer)
+        val trimmed = TimelineOperations.trimImageOverlay(p,"layer",1_500_000,4_000_000)
+        assertEquals(mid.xNorm,trimmed.imageOverlays.single().atTime(2_000_000).xNorm,.0001f)
+        val moved = TimelineOperations.moveImageOverlay(trimmed,"layer",0)
+        assertEquals(mid.xNorm,moved.imageOverlays.single().atTime(500_000).xNorm,.0001f)
+        assertEquals(moved,ProjectJson.decodeFromString(Project.serializer(),ProjectJson.encodeToString(Project.serializer(),moved)))
+    }
+
+    @Test
     fun layerEffectsSurviveTimelineEditsAndLegacyLayersDefaultToNormal() {
         val layer = ImageOverlay("one", "photo", startUs = 0, endUs = 2_000_000)
         val legacy = ProjectJson.decodeFromString(ImageOverlay.serializer(),

@@ -179,6 +179,7 @@ data class TextOverlay(
     val isUnderline: Boolean = false,
     val textCase: TextCase = TextCase.NORMAL,
     val curveAmount: Float = 0f,
+    val keys: List<MotionKey> = emptyList(),
 ) {
     val durationUs: Long
         get() = (endUs - startUs).coerceAtLeast(0L)
@@ -239,6 +240,7 @@ data class ImageOverlay(
     val zIndex: Int = 0,
     val video: OverlayVideo? = null,
     val style: OverlayStyle = OverlayStyle(),
+    val keys: List<MotionKey> = emptyList(),
 ) {
     val durationUs: Long
         get() = (endUs - startUs).coerceAtLeast(0L)
@@ -301,6 +303,7 @@ data class VideoClip(
     val effects: List<EffectNode> = emptyList(),
     val outTransition: TransitionNode? = null,
     val transform: VideoTransform = VideoTransform(),
+    val keys: List<MotionKey> = emptyList(),
 ) {
     val trimmedDurationUs: Long
         get() = (trimEndUs - trimStartUs).coerceAtLeast(0L)

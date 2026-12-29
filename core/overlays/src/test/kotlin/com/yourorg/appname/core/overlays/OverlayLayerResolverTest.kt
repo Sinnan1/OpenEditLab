@@ -1,5 +1,7 @@
 package com.yourorg.appname.core.overlays
 
+import com.yourorg.appname.core.model.MotionKey
+import com.yourorg.appname.core.model.TextOverlay
 import com.yourorg.appname.core.model.ImageOverlay
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -7,6 +9,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OverlayLayerResolverTest {
+
+    @Test
+    fun keyedOpacityIsResolvedBeforeVisibilityForBothRenderers() {
+        val first = MotionKey(0,.5f,.5f,1f,0f,0f)
+        val keys = listOf(first, first.copy(timeUs = 2_000_000, opacity = 1f))
+        val image = ImageOverlay("pic","uri",startUs = 500_000,endUs = 3_000_000, opacity = 0f, keys = keys)
+        val text = TextOverlay("title","Test",500_000,3_000_000, opacity = 0f, keys = keys)
+        fun images(us: Long) = OverlayLayerResolver.resolveActiveImageOverlays(listOf(image), us)
+        fun titles(us: Long) = TextAndLyricResolver.resolveActiveTextOverlays(listOf(text), us)
+        assertTrue(images(500_000).isEmpty())
+        assertTrue(titles(500_000).isEmpty())
+        assertEquals(.5f, images(1_500_000).single().opacity, .001f)
+        assertEquals(.5f, titles(1_500_000).single().overlay.opacity, .001f)
+        assertTrue(images(3_000_000).isEmpty())
+        assertTrue(titles(3_000_000).isEmpty())
+    }
 
     @Test
     fun filtersByHalfOpenTimeWindowAndSortsByZIndexThenId() {
