@@ -271,7 +271,6 @@ fun EditorShellScreen(
         curveDraft = null
         previewController.seekToUs(draft.returnUs)
     }
-    val latestImageOverlays = rememberUpdatedState(project?.imageOverlays.orEmpty())
     val latestTextOverlays = rememberUpdatedState(project?.textOverlays.orEmpty())
     val latestLyricCues = rememberUpdatedState(
         if (uiState.streamingLyricCues.isNotEmpty()) {
@@ -717,18 +716,6 @@ fun EditorShellScreen(
             if (overlay.video == null) resolvedOverlayCache.preload(overlay.sourceUri)
         }
     }
-    // Some devices redraw only the last GL stage while paused. Re-evaluate the complete
-    // composition once after an image edit, never for intermediate pointer samples.
-    var renderedImages by remember(projectId) { mutableStateOf(project?.imageOverlays) }
-    LaunchedEffect(project?.imageOverlays) {
-        val previous = renderedImages
-        renderedImages = project?.imageOverlays
-        if (previous != null && previous != project?.imageOverlays && !previewController.isPlaying.value) {
-            withFrameNanos { }
-            previewController.seekToUs(previewController.currentPositionUs.value)
-        }
-    }
-
     // Sync live GPU holders whenever project clips change (load, commit, undo, redo)
     LaunchedEffect(project?.videoClips) {
         val clips = project?.videoClips ?: return@LaunchedEffect
@@ -788,10 +775,20 @@ fun EditorShellScreen(
         } while (isPlaying || scrubPositionUs != null)
         previewEdge = budget.edge
     }
-    val scrubFrames = remember(project, previewFiles, budget.cacheMb) { ScrubCache(budget.cacheMb, project) }
-    val canBridge = !galleryOpen && budget.allowBackgroundWork && foreground && !showExportSheet && uiState.streamingLyricCues.isEmpty() &&
+    val lastCache = remember(projectId, previewFiles, budget.cacheMb) {
+        java.util.concurrent.atomic.AtomicReference<ScrubCache>()
+    }
+    val scrubFrames = remember(project, lastCache) { ScrubCache(budget.cacheMb, project, lastCache.get()) }
+    androidx.compose.runtime.SideEffect { lastCache.set(scrubFrames) }
+    val canBridge = !galleryOpen && liveOverlayPreview == null && liveTextPreview == null &&
+        budget.allowBackgroundWork && foreground && !showExportSheet && uiState.streamingLyricCues.isEmpty() &&
         cutDraft == null && !showTextEditorDrawer && !showAdjustDrawer && !showEffectsDrawer && liveVideoTransformPreview == null
-    val latestPreviewFiles = rememberUpdatedState(previewFiles)
+    val previewImages = rememberUpdatedState(remember(project?.imageOverlays, previewFiles) {
+        project?.imageOverlays.orEmpty().previewLayers(previewFiles)
+    })
+    val lastDrawnImages = remember(previewController) {
+        java.util.concurrent.atomic.AtomicReference<List<ImageOverlay>>()
+    }
     LaunchedEffect(sources.map { it.sourceUri }, galleryOpen, showExportSheet, foreground, proxyFailed, budget.allowBackgroundWork) {
         if (galleryOpen || !foreground || showExportSheet || proxyFailed || !budget.allowBackgroundWork ||
             quality == PreviewQuality.HIGH) return@LaunchedEffect
@@ -862,8 +859,12 @@ fun EditorShellScreen(
                 overlayBitmapCache = resolvedOverlayCache,
                 fontRegistry = resolvedFontRegistry,
                 liveImageOverlaysProvider = {
-                    liveOverlayTransformHolder.applyTo(latestImageOverlays.value).previewLayers(latestPreviewFiles.value)
+                    val live = liveOverlayTransformHolder.getOverride()
+                    if (live == null) previewImages.value else previewImages.value.map {
+                        if (it.id == live.id) live.copy(sourceUri = it.sourceUri) else it
+                    }
                 },
+                onImagesRendered = lastDrawnImages::set,
                 liveTextOverlaysProvider = {
                     val layers = latestTextOverlays.value
                     val pending = latestPending.value
@@ -906,11 +907,35 @@ fun EditorShellScreen(
         previewController.pause()
     }
 
+    // A redraw is asynchronous. Don't flush it with a seek on the next frame.
+    // The GL pass can finish with the previous buffer still queued on SurfaceView.
+    // Present the settled edit once more, without seeking if the new layers were drawn.
+    val committedImages = remember(previewController) {
+        java.util.concurrent.atomic.AtomicReference<List<ImageOverlay>>()
+    }
+    LaunchedEffect(previewImages.value, lastAppliedBuildKey) {
+        val layers = previewImages.value
+        val previous = committedImages.getAndSet(layers)
+        if (previous == null || previous == layers || lastAppliedBuildKey == null ||
+            previewController.player.playWhenReady) return@LaunchedEffect
+        val position = previewController.currentPositionUs.value
+        fun stillPaused(rendered: Boolean = false) = needsOverlaySeek(rendered, previewController.player.playWhenReady,
+            scrubPositionUs != null || liveOverlayPreview != null || !foreground || galleryOpen || showExportSheet,
+            position, previewController.currentPositionUs.value)
+        if (!stillPaused()) return@LaunchedEffect
+        previewController.refreshCurrentFrame()
+        kotlinx.coroutines.delay(140)
+        if (stillPaused(rendered = lastDrawnImages.get() == layers)) {
+            previewController.seekToUs(position)
+            kotlinx.coroutines.delay(140)
+        }
+        if (stillPaused()) previewController.refreshCurrentFrame()
+    }
+
     // Repaint the paused frame whenever non-structural edits (text, font, style, lyrics,
     // adjustments, effect intensity, overlay transform, undo/redo) commit without rebuilding Composition.
     LaunchedEffect(
         project?.videoClips,
-        project?.imageOverlays,
         project?.textOverlays,
         project?.lyricCues,
         project?.lyricStyle,

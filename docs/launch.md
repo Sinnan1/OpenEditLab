@@ -47,3 +47,8 @@ Replace bracketed links before posting. Use the source announcement until a sign
 Start with a few Android editors who can test different hardware. Post a short, captioned demo on your own channels. Share a technical write-up on DEV Community about the fling/playback fix. Consider r/opensource or r/fossdroid after checking each community's current self-promotion rules. Disclose that you maintain the app, tailor each post and answer feedback in one GitHub issue per reproducible problem.
 
 For later versions show one before-and-after workflow, link the exact release and mention outstanding limitations. Review feedback after 48 hours and again after a week. Track reproducible issues, successful exports and device coverage without adding in-app tracking.
+
+## Alpha.2 announcement draft
+
+
+OpenEdit Lab alpha.2 fixes a paused preview that could lag one move behind your overlay. Try placing two clips side by side and let us know how scrubbing feels on your phone.

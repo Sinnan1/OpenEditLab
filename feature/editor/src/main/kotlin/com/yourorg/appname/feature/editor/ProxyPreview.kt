@@ -94,10 +94,41 @@ internal class ScrubTimes(project: Project?) {
         (listOf(bucket * STEP_US) + byBucket[bucket].orEmpty()).distinct()
 }
 
-internal class ScrubCache(private val cacheMb: Int, project: Project?) {
+internal fun needsOverlaySeek(
+    rendered: Boolean, playRequested: Boolean, editing: Boolean, expectedUs: Long, currentUs: Long,
+) = !rendered && !playRequested && !editing && expectedUs == currentUs
+
+// A layer can move in time. Invalidate both spans, including the area it vacated.
+internal fun reusableSamples(before: Project, after: Project): (Long) -> Boolean {
+    if (before.videoClips != after.videoClips || before.aspectRatio != after.aspectRatio ||
+        before.lyricStyle != after.lyricStyle || before.lyricCues != after.lyricCues) return { false }
+    val dirty = mutableListOf<LongRange>()
+    fun <T> changed(old: List<T>, new: List<T>, id: (T) -> String, span: (T) -> LongRange) {
+        if (old == new) return
+        val previous = old.associateBy(id)
+        val next = new.associateBy(id)
+        for (item in old) if (item != next[id(item)]) dirty.add(span(item))
+        for (item in new) if (item != previous[id(item)]) dirty.add(span(item))
+    }
+    changed(before.imageOverlays, after.imageOverlays, { it.id }) { it.startUs until it.endUs }
+    changed(before.textOverlays, after.textOverlays, { it.id }) { it.startUs until it.endUs }
+    return { time -> dirty.none { time in it } }
+}
+
+internal class ScrubCache(private val cacheMb: Int, private val project: Project?, previous: ScrubCache? = null) {
     private val times = ScrubTimes(project)
     private val frames = object : LruCache<Long, Bitmap>(cacheMb.coerceAtLeast(1) * 1024 * 1024) {
         override fun sizeOf(key: Long, value: Bitmap) = value.allocationByteCount
+    }
+    init {
+        // Only immutable frame references cross generations. A cancelled decoder can
+        // finish in the old LRU without publishing stale pixels into the new one.
+        if (project != null && previous?.project != null && cacheMb > 0) {
+            val keep = reusableSamples(previous.project, project)
+            for ((time, bitmap) in previous.frames.snapshot()) {
+                if (keep(time) && !bitmap.isRecycled) frames.put(time, bitmap)
+            }
+        }
     }
     fun get(us: Long): Bitmap? = frames.get(times.at(us))
 

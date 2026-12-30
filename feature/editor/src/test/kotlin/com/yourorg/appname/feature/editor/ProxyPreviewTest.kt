@@ -11,6 +11,39 @@ class ProxyPreviewTest {
         videoClips = listOf(first, second))
     private val files = mapOf("original" to "proxy")
 
+    @Test fun reuseOnlyOutsideBothOldAndNewOverlaySpans() {
+        val layer = ImageOverlay("a", "photo", startUs = 100, endUs = 300)
+        val old = project.copy(imageOverlays = listOf(layer))
+        val moved = old.copy(imageOverlays = listOf(layer.copy(startUs = 500, endUs = 700)))
+        val keep = reusableSamples(old, moved)
+        assertTrue(keep(99))
+        assertFalse(keep(100))
+        assertTrue(keep(300))
+        assertFalse(keep(699))
+        assertTrue(keep(700))
+        assertFalse(reusableSamples(old, old.copy(imageOverlays = listOf(layer.copy(xNorm = .7f))))(200))
+        assertFalse(reusableSamples(old, project)(200))
+        assertFalse(reusableSamples(project, old)(200))
+    }
+
+    @Test fun changesThatAffectTheWholeCanvasDiscardAllSamples() {
+        assertFalse(reusableSamples(project, project.copy(videoClips = listOf(second)))(0))
+        assertFalse(reusableSamples(project, project.copy(aspectRatio = AspectRatio.SQUARE_1_1))(0))
+        val title = TextOverlay("a", "Title", 50, 90)
+        val keep = reusableSamples(project, project.copy(textOverlays = listOf(title)))
+        assertTrue(keep(49))
+        assertFalse(keep(50))
+        assertTrue(keep(90))
+    }
+
+    @Test fun pausedRetryCannotInterruptNewGestureOrPlayback() {
+        assertTrue(needsOverlaySeek(false, false, false, 500, 500))
+        assertFalse(needsOverlaySeek(true, false, false, 500, 500))
+        assertFalse(needsOverlaySeek(false, true, false, 500, 500))
+        assertFalse(needsOverlaySeek(false, false, true, 500, 500))
+        assertFalse(needsOverlaySeek(false, false, false, 500, 600))
+    }
+
     @Test fun previewCopyPreservesTimingAndOriginalMedia() {
         val preview = project.previewCopy(files)
         assertEquals(project.totalDurationUs, preview.totalDurationUs)

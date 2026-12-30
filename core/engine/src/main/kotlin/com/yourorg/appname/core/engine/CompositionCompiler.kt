@@ -58,6 +58,7 @@ class CompositionCompiler {
         overlayBitmapCache: OverlayBitmapCache? = null,
         fontRegistry: FontRegistry? = null,
         liveImageOverlaysProvider: (() -> List<ImageOverlay>)? = null,
+        onImagesRendered: ((List<ImageOverlay>) -> Unit)? = null,
         liveTextOverlaysProvider: (() -> List<TextOverlay>)? = null,
         liveLyricCuesProvider: (() -> List<LyricCue>)? = null,
         liveLyricStyleProvider: (() -> LyricStyleConfig)? = null,
@@ -194,7 +195,7 @@ class CompositionCompiler {
                 val lyricsProvider = liveLyricCuesProvider ?: { project.lyricCues }
                 val styleProvider = liveLyricStyleProvider ?: { project.lyricStyle }
                 if (hasLiveOverlayProviders || hasImageOverlays) {
-                    add(LayerCompositeEffect(imagesProvider, overlayBitmapCache))
+                    add(LayerCompositeEffect(imagesProvider, overlayBitmapCache, onImagesRendered))
                 }
                 val bitmapOverlay = TimelineBitmapOverlay(
                     imageOverlaysProvider = { emptyList() },

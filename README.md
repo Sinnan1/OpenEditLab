@@ -28,11 +28,11 @@ Trim a sequence, layer a second video, time text to a beat and export an MP4 on 
 
 ## Try the alpha
 
-[Download the signed APK and checksum](https://github.com/Sinnan1/OpenEditLab/releases/tag/v0.1.0-alpha.1) for ARM64 Android 8.0+. Start with a short test project. This first preview installs separately from developer builds. [Read the editing guide](docs/guide.md).
+[Download the signed APK and checksum](https://github.com/Sinnan1/OpenEditLab/releases/tag/v0.1.0-alpha.2) for ARM64 Android 8.0+. Start with a short test project. Install over alpha.1 to keep your projects. Developer builds use a separate project library. [Read the editing guide](docs/guide.md).
 
 ## Build from source
 
-This is **0.1.0-alpha.1**. Use an ARM64 device. The native speech engine is a separate source checkout, even if you don't plan to generate captions. See the [toolchain and Windows instructions](docs/build.md) first.
+The source tree targets **0.1.0-alpha.2**. Use an ARM64 device. The native speech engine is a separate source checkout, even if you don't plan to generate captions. See the [toolchain and Windows instructions](docs/build.md) first.
 
 From the repository root with the Android SDK configured, run the following once for a fresh checkout.
 

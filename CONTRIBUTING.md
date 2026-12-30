@@ -23,6 +23,7 @@ Use disposable media with recognizable timestamps, a spoken phrase and a silent 
 - Trim, reorder unequal clips, split and undo. Try Snap and Link both ways. Reopen and compare the saved order, durations and layer times.
 - Tap Play during a fast fling in both directions. Pause on a cut, scrub slowly and wait for the correct still frame. Replay a transition and leave the editor during loading.
 - Stack a video, photo and title. Test alignment, a mask and two keyframes. Check portrait and landscape layouts.
+- At the start of a paused project add a second picture-in-picture video from the gallery. Move it immediately, drag it twice more, then undo and redo. Check that its pixels match its outline before pressing Play. Repeat in Performance mode. Compare with a decoded export frame at the same timestamp.
 - Try a local audio track, fades and beat alignment. Generate captions with a local model offline. Check original and English lines.
 - Export a short project and compare the saved video with preview for sync, transforms, captions and the last frame. Cancel another export and check for incomplete output.
 

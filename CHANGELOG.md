@@ -4,6 +4,12 @@
 
 ## Unreleased
 
+## [0.1.0-alpha.2](https://github.com/Sinnan1/OpenEditLab/releases/tag/v0.1.0-alpha.2) — 2026-12-30
+
+- Fixed a paused preview that could show a picture-in-picture clip one move behind its selection outline, including after Undo.
+- Reuse scrub frames outside the old and new time ranges of changed pictures, video overlays and titles. Playback also reuses the list of preview sources between edits.
+- Playback can still hesitate when restarting from the end or rapidly toggling Play and Pause.
+
 ## [0.1.0-alpha.1](https://github.com/Sinnan1/OpenEditLab/releases/tag/v0.1.0-alpha.1) — 2026-12-30
 
 ### Added

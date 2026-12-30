@@ -51,6 +51,10 @@ CompositionBuildKey identifies structural changes. Live holders and providers al
 
 PreviewQuality uses a device budget. PreviewProxies creates lightweight copies where appropriate. RenderedScrubFrames can bridge seek latency. Avoid doing media reads, frame extraction or repeated anchor collection in pointer callbacks. Treat preview cache entries as disposable.
 
+When a paused image or picture-in-picture edit commits, LayerCompositeEffect reports the layer snapshot it drew. A later presentation request lets the surface catch up. Only a missed snapshot needs a fallback seek. A new gesture, playback or a moved playhead must take precedence over deferred work.
+
+ScrubCache copies references to completed frames outside a changed layer's old and new intervals. The new cache has its own bounded map so a cancelled producer cannot publish old frames into it. Canvas, main clip, caption, preview file or budget changes invalidate the whole cache. If a new edit affects rendered pixels, include it in the invalidation rules and cover it in ProxyPreviewTest.
+
 TimelineGeometry converts time and pixels. TimelineDrag tracks finger travel and edge scrolling. TimelineSnapEngine considers both ends of a moving layer. Equal-distance targets prefer the playhead, video cut, beat and layer edge in that order. Drag targets are reusable until the project, excluded item or playhead changes.
 
 ### Speech and export

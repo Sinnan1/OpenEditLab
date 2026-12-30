@@ -16,6 +16,7 @@ import kotlin.math.sin
 class LayerCompositeEffect(
     private val layers: () -> List<ImageOverlay>,
     private val cache: OverlayBitmapCache,
+    private val onRendered: ((List<ImageOverlay>) -> Unit)? = null,
 ) : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean) = object :
         BaseGlShaderProgram(useHdr, 1) {
@@ -45,7 +46,8 @@ class LayerCompositeEffect(
 
         override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
             try {
-                val active = OverlayLayerResolver.resolveActiveImageOverlays(layers(), presentationTimeUs)
+                val snapshot = layers()
+                val active = OverlayLayerResolver.resolveActiveImageOverlays(snapshot, presentationTimeUs)
                 frames.retainActive(active)
                 program.use()
                 var drawn = false
@@ -79,6 +81,7 @@ class LayerCompositeEffect(
                     drawn = true
                 }
                 if (!drawn) draw(inputTexId, inputTexId, 0f)
+                onRendered?.invoke(snapshot)
             } catch (e: Exception) {
                 throw VideoFrameProcessingException(e, presentationTimeUs)
             }
