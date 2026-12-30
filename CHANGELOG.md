@@ -4,6 +4,8 @@
 
 ## Unreleased
 
+## [0.1.0-alpha.1](https://github.com/Sinnan1/OpenEditLab/releases/tag/v0.1.0-alpha.1) — 2026-12-30
+
 ### Added
 
 - Build a portrait, landscape or square edit. Swipe through media, select clips in order and drag them into position.
@@ -14,12 +16,13 @@
 
 ### Fixed
 
+- Importing a local speech model from Settings preserves its file name instead of assigning it to the Small tier.
+
 - Play now interrupts a coasting timeline without the last seek pausing playback again. A loading indicator and retry message help with stalled previews.
 - Paused image overlays refresh after consecutive drags. Reordering opens a gap at the proposed destination.
 
 ### Known limitations
 
+- After moving a picture-in-picture video, the paused frame may stay stale. Play and pause to refresh it.
 - Editing with several simultaneous videos can stutter on constrained devices. Speech recognition quality varies with the recording.
 - Full native functionality requires ARM64. Development projects do not automatically move into the release app.
-
-No public release has been published from this checkout. Move these entries into the first dated release section when it ships.

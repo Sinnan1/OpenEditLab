@@ -26,9 +26,13 @@ Trim a sequence, layer a second video, time text to a beat and export an MP4 on 
 | Add titles and captions | Bundled and imported fonts, animated text, original-language transcription, English translation and stacked bilingual captions |
 | Finish | Color adjustments, effects and 720p or 1080p MP4 export from source media |
 
+## Try the alpha
+
+[Download the signed APK and checksum](https://github.com/Sinnan1/OpenEditLab/releases/tag/v0.1.0-alpha.1) for ARM64 Android 8.0+. Start with a short test project. This first preview installs separately from developer builds. [Read the editing guide](docs/guide.md).
+
 ## Build from source
 
-This is a **0.1.0 development build**. Use an ARM64 device. The native speech engine is a separate source checkout, even if you don't plan to generate captions. See the [toolchain and Windows instructions](docs/build.md) first.
+This is **0.1.0-alpha.1**. Use an ARM64 device. The native speech engine is a separate source checkout, even if you don't plan to generate captions. See the [toolchain and Windows instructions](docs/build.md) first.
 
 From the repository root with the Android SDK configured, run the following once for a fresh checkout.
 
@@ -42,7 +46,7 @@ Open **OpenEdit Lab → New project**, pick a canvas and add a video. Keep the o
 
 ## Project status
 
-See the [changelog](CHANGELOG.md) for completed work and the [roadmap](ROADMAP.md) for proposed milestones. The first signed APK is still in preparation.
+See the [changelog](CHANGELOG.md) for completed work and the [roadmap](ROADMAP.md) for proposed milestones.
 
 - Preview quality adapts to device resources. On slower phones start with **Settings → Preview quality → Performance**. A lower preview resolution doesn't reduce the export preset.
 - The main video lane sets the duration. Photos go on overlay lanes. Hardware decoder limits can affect simultaneous video layers.

@@ -26,8 +26,8 @@ if (!$package -or !$package.Line.Contains("name='org.openeditlab.editor'") -or
 if ($badging -match '^application-debuggable') { throw "Debuggable APK rejected." }
 $signing = & (Join-Path $tools 'apksigner.bat') verify --verbose --print-certs $path
 if ($LASTEXITCODE -ne 0) { throw "Signature verification failed." }
-$digests = @($signing | Select-String '^Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]{64})$')
-if ($digests.Count -ne 1 -or $digests[0].Matches[0].Groups[1].Value -ne $expected) {
+$digests = @($signing | Select-String '^(?:Signer #\d+|V\d+(?:\.\d+)? Signer:) certificate SHA-256 digest: ([0-9a-fA-F]{64})$')
+if ($signing -notcontains 'Number of signers: 1' -or $digests.Count -ne 1 -or $digests[0].Matches[0].Groups[1].Value -ne $expected) {
     throw "Unexpected signing certificate."
 }
 $sha = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()

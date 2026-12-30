@@ -16,6 +16,18 @@ class WhisperModelManagerTest {
     val tempFolder = TemporaryFolder()
 
     @Test
+    fun settingsImportKeepsProviderTierAndUnnamedFilesCannotReplaceSmall() {
+        val manager = WhisperModelManager.forDirectoryForTest(tempFolder.newFolder(), InMemoryWhisperPreferences())
+        val tiny = WhisperModelTier.TINY_Q5_1.fileName
+        assertEquals(tiny, manager.importedModelName(null) { tiny })
+        assertEquals("my_model.bin", manager.importedModelName("my model") { error("unexpected lookup") })
+        val unnamed = manager.importedModelName(null) { null }
+        assertTrue(unnamed.endsWith(".bin"))
+        assertNull(WhisperModelTier.fromFileName(unnamed))
+        assertFalse(unnamed == manager.importedModelName("") { "" })
+    }
+
+    @Test
     fun listsInstalledModelsSortedByQualityRankAndPicksBestAsActive() = runTest {
         val dir = tempFolder.newFolder("models")
         File(dir, WhisperModelTier.TINY_Q5_1.fileName).writeBytes(ByteArray(32))

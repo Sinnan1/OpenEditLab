@@ -2,6 +2,7 @@ package com.yourorg.appname.core.lyrics
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -25,6 +26,7 @@ class WhisperModelManager private constructor(
     private val openContentStream: ((Uri) -> java.io.InputStream?)?,
     private val ioDispatcher: CoroutineDispatcher,
     private val minValidSizeBytes: Long,
+    private val sourceName: (Uri) -> String? = { null },
 ) {
     constructor(
         context: Context,
@@ -37,6 +39,11 @@ class WhisperModelManager private constructor(
         openContentStream = { uri -> context.applicationContext.contentResolver.openInputStream(uri) },
         ioDispatcher = ioDispatcher,
         minValidSizeBytes = MIN_MODEL_SIZE_BYTES,
+        sourceName = { uri ->
+            context.applicationContext.contentResolver.query(
+                uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null,
+            )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+        },
     )
 
     suspend fun listInstalledModels(): List<InstalledWhisperModel> = withContext(ioDispatcher) {
@@ -128,7 +135,7 @@ class WhisperModelManager private constructor(
     ): File = withContext(ioDispatcher) {
         val streamProvider = openContentStream ?: error("ContentResolver unavailable")
         val dir = ensureModelsDir()
-        val safeName = sanitizeModelName(displayName ?: DEFAULT_MODEL_NAME)
+        val safeName = importedModelName(displayName) { runCatching { sourceName(uri) }.getOrNull() }
         val destFile = File(dir, safeName)
         val tempFile = File(dir, "$safeName.tmp")
 
@@ -285,10 +292,12 @@ class WhisperModelManager private constructor(
         }
     }
 
-    private fun sanitizeModelName(raw: String): String {
+    internal fun importedModelName(displayName: String?, lookup: () -> String?): String {
+        val raw = displayName?.takeIf { it.isNotBlank() } ?: lookup()
+        // Unknown document names must never replace the bundled Small tier.
+        if (raw.isNullOrBlank()) return "import-${java.util.UUID.randomUUID()}.bin"
         val cleaned = raw.trim().replace(Regex("[^a-zA-Z0-9._-]+"), "_")
-        val withExt = if (cleaned.endsWith(".bin", ignoreCase = true)) cleaned else "$cleaned.bin"
-        return withExt.ifBlank { DEFAULT_MODEL_NAME }
+        return if (cleaned.endsWith(".bin", ignoreCase = true)) cleaned else "$cleaned.bin"
     }
 
     companion object {
